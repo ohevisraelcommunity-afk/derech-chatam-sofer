@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=36">
+<link rel="stylesheet" href="styles.css?v=37">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 </head>
 <body>
@@ -81,7 +81,7 @@
       <span class="brand-mark">
         <img src="/icons/logo.png" alt="" style="width:100%;height:100%;border-radius:50%;display:block">
       </span>
-      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 36</small></span>
+      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 37</small></span>
     </div>
     <nav id="mainNav">
       <button data-view="dashboard">בית</button>
@@ -309,6 +309,10 @@
             <div class="field">
               <input type="text" id="addStopNotes" placeholder="הערה לשליח (לא חובה) — קומה, דירה, טלפון...">
             </div>
+            <div class="row" style="gap:8px">
+              <div class="field" style="flex:2"><label class="field-label">סוג המשלוח</label><select id="addStopKind"><option value="regular">📦 עלונים</option></select></div>
+              <div class="field" style="flex:1"><label class="field-label">כמות</label><input type="number" id="addStopQty" min="0" inputmode="numeric" placeholder="לא חובה"></div>
+            </div>
             <button class="btn btn-primary btn-block" id="addStopBtn">+ הוסף למסלול</button>
           </div>
 
@@ -322,8 +326,12 @@
             <h2>סדר העצירות</h2>
             <p class="hint">בכל כתובת מסמנים ידנית <b style="color:var(--success)">✓ נמסר</b> או <b style="color:var(--danger)">✗ לא</b> — כדי לדעת בדיוק איפה כבר הייתם. לחיצה נוספת מבטלת את הסימון. גרור כדי לשנות סדר.</p>
             <label class="check-row" style="margin-bottom:10px"><input type="checkbox" id="hideDoneToggle"> הצג רק כתובות שעוד לא סומנו</label>
+            <div class="row no-print" id="undefBar" style="gap:8px;margin-bottom:10px;align-items:center;display:none">
+              <label class="check-row" style="margin:0"><input type="checkbox" id="onlyUndefToggle"> <span id="undefLbl">❓ הצג רק כתובות לא מוגדרות</span></label>
+              <button class="btn btn-secondary" id="undefBulkBtn" type="button" style="flex:none;min-width:auto;padding:7px 12px;font-size:13px">🏷 הגדר את כולן בבת אחת</button>
+            </div>
             <div class="row no-print" style="gap:8px;margin-bottom:10px;align-items:center">
-              <span class="hint" style="margin:0;flex:none;min-width:auto">📖 עלונים כולל תהילים (₪15):</span>
+              <span class="hint" style="margin:0;flex:none;min-width:auto">📖 תהילים + מתנה:</span>
               <button class="btn btn-secondary" id="tehAllBtn" style="flex:none;min-width:auto;padding:7px 12px;font-size:13px">סמן את כל הכתובות</button>
               <button class="btn btn-ghost" id="tehNoneBtn" style="flex:none;min-width:auto;padding:7px 8px;font-size:13px">בטל הכול</button>
             </div>
@@ -395,7 +403,7 @@
         <div class="stat-grid" id="reportTotals"></div>
         <div class="field no-print" style="margin-top:12px;max-width:260px">
           <label class="field-label">הצג</label>
-          <select id="reportShow"><option value="all">הכול — רגילים וספרים בנפרד</option><option value="regular">רק משלוחים רגילים</option><option value="books">רק משלוחי ספרים</option><option value="booklets">רק משלוחי חוברות</option></select>
+          <select id="reportShow"><option value="all">הכול — רגילים וספרים בנפרד</option><option value="regular">רק משלוחים רגילים</option><option value="books">רק משלוחי ספרים</option><option value="booklets">רק משלוחי חוברות</option><option value="custom">רק קטגוריות נוספות</option></select>
         </div>
       </div>
 
@@ -415,12 +423,20 @@
       <div class="card no-print">
         <h2>מחירים לכתובת</h2>
         <div class="row" style="align-items:flex-end">
-          <div class="field"><label class="field-label">רגיל (₪)</label><input type="number" id="priceRegular" min="0"></div>
+          <div class="field"><label class="field-label">עלונים — שבוע רגיל (₪)</label><input type="number" id="priceRegular" min="0"></div>
           <div class="field"><label class="field-label">שבוע מיוחד (₪)</label><input type="number" id="priceSpecial" min="0"></div>
           <div class="field"><label class="field-label">ספרים (₪)</label><input type="number" id="priceBooks" min="0"></div>
-          <div class="field"><label class="field-label">עלונים כולל תהילים (₪)</label><input type="number" id="priceTehilim" min="0"></div>
+          <div class="field"><label class="field-label">תהילים + מתנה (₪)</label><input type="number" id="priceTehilim" min="0"></div>
           <div class="field"><label class="field-label">חוברות (₪)</label><input type="number" id="priceBooklets" min="0"></div>
           <div class="field" style="flex:none;min-width:auto"><button class="btn btn-secondary" id="savePricesBtn">שמור מחירים</button></div>
+        </div>
+        <p class="hint" style="margin-top:8px">עלונים בשבוע רגיל ≠ שבוע מיוחד: שבוע מיוחד מסמנים בעצמך למעלה. חוברות — תמיד אותו מחיר (אין שבוע מיוחד), אלא אם משנים ידנית.</p>
+        <h3 style="margin:14px 0 6px;font-size:15px">🏷 קטגוריות משלוח נוספות</h3>
+        <div id="categoriesList"></div>
+        <div class="row" style="align-items:flex-end;margin-top:6px">
+          <div class="field"><label class="field-label">שם הקטגוריה</label><input type="text" id="newCatLabel" placeholder="למשל: מגנטים, לוחות שנה"></div>
+          <div class="field" style="max-width:130px;min-width:100px"><label class="field-label">מחיר (₪)</label><input type="number" id="newCatPrice" min="0" step="0.5" inputmode="decimal"></div>
+          <div class="field" style="flex:none;min-width:auto"><button class="btn btn-secondary" id="addCatBtn" type="button">+ הוסף קטגוריה</button></div>
         </div>
       </div>
 
@@ -432,7 +448,7 @@
           <div class="field"><label class="field-label">כתובת / תיאור</label><input type="text" id="manualAddr" placeholder="למשל: הרצל 10"></div>
           <div class="field" style="max-width:110px;min-width:90px"><label class="field-label">מס' כתובות</label><input type="number" id="manualCount" min="1" value="1"></div>
           <div class="field" style="max-width:140px;min-width:120px"><label class="field-label">סוג</label>
-            <select id="manualKind"><option value="regular">רגיל</option><option value="tehilim">כולל תהילים</option><option value="booklets">חוברות</option><option value="books">ספרים</option></select></div>
+            <select id="manualKind"><option value="regular">📦 עלונים</option></select></div>
           <div class="field" style="max-width:120px;min-width:100px"><label class="field-label">מחיר (₪)</label><input type="number" id="manualPrice" min="0" placeholder="אוטומטי"></div>
           <div class="field" style="flex:none;min-width:auto"><button class="btn btn-secondary" id="addManualBtn">הוסף</button></div>
         </div>
@@ -443,11 +459,11 @@
           <h2 style="margin:0">כל המשלוחים בחודש</h2>
           <button class="btn btn-primary" id="goManualAdd" type="button">➕ הוסף משלוח לדוח</button>
         </div>
-        <p class="hint">לתיקון משלוח אחד לחץ ✏️. לשינוי של קבוצה שלמה: <b>1)</b> בחר קבוצה בסינון (למשל "כולל תהילים", או מסלול מסוים) <b>2)</b> "סמן את כל המוצגים" <b>3)</b> בחר מה לשנות.</p>
+        <p class="hint">לתיקון משלוח אחד לחץ ✏️. לשינוי של קבוצה שלמה: <b>1)</b> בחר קבוצה בסינון (למשל "תהילים + מתנה", או מסלול מסוים) <b>2)</b> "סמן את כל המוצגים" <b>3)</b> בחר מה לשנות.</p>
         <div class="report-filters">
           <label>סוג<select id="rfKind">
             <option value="">הכל</option><option value="regular">📦 עלונים רגיל</option><option value="special">⭐ שבוע מיוחד</option>
-            <option value="tehilim">📖 כולל תהילים</option><option value="booklets">📘 חוברות</option><option value="books">📚 ספרים</option></select></label>
+            <option value="tehilim">📖 תהילים + מתנה</option><option value="booklets">📘 חוברות</option><option value="books">📚 ספרים</option></select></label>
           <label>מסלול<select id="rfRoute"><option value="">הכל</option></select></label>
           <label>יום<select id="rfDay"><option value="">הכל</option></select></label>
           <label>חיפוש<input type="text" id="rfText" placeholder="כתובת / הערה"></label>
@@ -457,10 +473,7 @@
           <span id="reportSelCount" class="hint" style="margin:0"></span>
           <div class="bulk-actions">
             <span>שנה את המסומנים ל:</span>
-            <button class="btn btn-secondary" data-bulkkind="regular">📦 עלונים</button>
-            <button class="btn btn-secondary" data-bulkkind="tehilim">📖 עלונים כולל תהילים</button>
-            <button class="btn btn-secondary" data-bulkkind="booklets">📘 חוברות</button>
-            <button class="btn btn-secondary" data-bulkkind="books">📚 ספרים</button>
+            <span id="bulkKindBtns" style="display:contents"></span>
             <button class="btn btn-ghost" id="reportBulkDel" style="color:var(--danger)">🗑 מחק מסומנים</button>
           </div>
           <div class="bulk-actions">
@@ -516,7 +529,7 @@
 
 
 
-<script src="app.js?v=36"></script>
+<script src="app.js?v=37"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });

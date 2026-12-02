@@ -547,7 +547,10 @@ els('addFromTextBtn').addEventListener('click', ()=>{
   toast(lines.length + ' כתובות נוספו לרשימה');
 });
 
-els('uploadAddrFileBtn').addEventListener('click', ()=> els('addrFileInput').click());
+els('uploadAddrFileBtn').addEventListener('click', ()=>{
+  openKindDialog({ title:'📂 איזה משלוח זה הקובץ?', hint:'כל הכתובות בקובץ יירשמו כסוג הזה (אפשר לשנות כתובת אחת אחר כך ב-🏷).',
+    okText:'📂 בחר קובץ', onSave: ({kind})=>{ state.importKind = kind; els('addrFileInput').click(); } });
+});
 els('addrFileInput').addEventListener('change', async (e)=>{
   const file = e.target.files[0];
   if (!file) return;
@@ -573,10 +576,14 @@ els('addrFileInput').addEventListener('change', async (e)=>{
       if (r.commonCity && cityInput && !currentCity) cityInput.value = r.commonCity;
       const commonCity = (cityInput && cityInput.value.trim()) || r.commonCity || '';
       let lowConfCount = 0;
+      const ik = state.importKind || 'regular';
       addresses.forEach(a=>{
         // A row in a different city than the common one keeps its city in the text.
         const text = a.city && a.city !== commonCity ? `${a.text}, ${a.city}` : a.text;
-        const entry = {id:newId(), text, notes:a.notes||null, qty: a.qty ?? null, qtyLabel: a.qtyLabel || null, parts: a.parts || null, zone: a.area || null};
+        // the type chosen for the file: every address (and every delivery in it) gets it
+        const base = ik === 'tehilim' ? 'regular' : ik, unit = unitOfKind(base);
+        const parts = a.parts ? a.parts.map(pp=> ({ ...pp, kind: base, qtyLabel: unit })) : null;
+        const entry = {id:newId(), text, notes:a.notes||null, qty: a.qty ?? null, qtyLabel: unit, kind: base, tehilim: ik === 'tehilim' || undefined, parts, zone: a.area || null};
         if (a.lowConfidence){ entry.lowConfidence = true; lowConfCount++; }
         state.pendingAddresses.push(entry);
       });
@@ -830,13 +837,13 @@ async function startRouteCalculation(){
   // build working stop list
   state.stops = state.pendingAddresses.map(p=>{
     if (p.lat != null){
-      return { id:p.id, raw:p.text, name:p.name||null, area:p.area||null, notes:p.notes||null, qty:p.qty ?? null, qtyLabel:p.qtyLabel||null, parts:p.parts||null, zone:p.zone||null, lat:p.lat, lon:p.lon,
+      return { id:p.id, raw:p.text, name:p.name||null, area:p.area||null, notes:p.notes||null, qty:p.qty ?? null, qtyLabel:p.qtyLabel||null, kind:p.kind||null, tehilim:!!p.tehilim, parts:p.parts||null, zone:p.zone||null, lat:p.lat, lon:p.lon,
         geocodeStatus:'ok', candidates:[], windowStart:p.windowStart||null, windowEnd:p.windowEnd||null,
         deliveryStatus:'ממתין' };
     }
     const r = results[p.id] || [];
     const errMsg = geoErrors[p.id];
-    const base = { id:p.id, raw:p.text, name:p.name||null, area:p.area||null, notes:p.notes||null, qty:p.qty ?? null, qtyLabel:p.qtyLabel||null, parts:p.parts||null, zone:p.zone||null, windowStart:p.windowStart||null,
+    const base = { id:p.id, raw:p.text, name:p.name||null, area:p.area||null, notes:p.notes||null, qty:p.qty ?? null, qtyLabel:p.qtyLabel||null, kind:p.kind||null, tehilim:!!p.tehilim, parts:p.parts||null, zone:p.zone||null, windowStart:p.windowStart||null,
       windowEnd:p.windowEnd||null, deliveryStatus:'ממתין', candidates:r, errorMsg: errMsg||null };
     if (errMsg){
       return {...base, geocodeStatus:'error'};
@@ -1832,7 +1839,7 @@ function renderResult(){
   }
   const sc = statusCounts();
   const tehN = state.stops.filter(s=> s.tehilim).length;
-  stLine.innerHTML = `${tehN ? `<span>📖 כולל תהילים: ${tehN}</span>` : ''}<span style="color:var(--success)">✓ נמסרו: ${sc.done}</span><span style="color:var(--danger)">✗ לא נמסרו: ${sc.failed}</span><span>⏳ נשארו: ${sc.left}</span>`;
+  stLine.innerHTML = `${tehN ? `<span>📖 תהילים + מתנה: ${tehN}</span>` : ''}<span style="color:var(--success)">✓ נמסרו: ${sc.done}</span><span style="color:var(--danger)">✗ לא נמסרו: ${sc.failed}</span><span>⏳ נשארו: ${sc.left}</span>`;
   state.stops.forEach(migrateQty);
   const withQty = state.stops.filter(s=> s.qty != null);
   const oldLine = document.getElementById('sumQtyLine'); if (oldLine) oldLine.remove();
@@ -1906,7 +1913,7 @@ document.addEventListener('click', (e)=>{
   if (!t) return;
   const all = state.stops.map((_, i)=> i);
   setTehilim(all, t.id === 'tehAllBtn');
-  toast(t.id === 'tehAllBtn' ? 'כל הכתובות סומנו "כולל תהילים"' : 'סימון התהילים בוטל בכל הכתובות');
+  toast(t.id === 'tehAllBtn' ? 'כל הכתובות סומנו "תהילים + מתנה"' : 'סימון התהילים בוטל בכל הכתובות');
 });
 document.addEventListener('change', (e)=>{
   if (e.target && e.target.id === 'hideDoneToggle') renderStopList();
@@ -2045,10 +2052,138 @@ function actionBox(s, idx, big){
       <button class="action-edit" data-action-idx="${idx}" type="button">✏️ ${has ? 'ערוך' : 'הוסף'}</button>
     </div>`;
 }
+/* ---------- type & amount of an address ("defined" / "not defined") ----------
+   An address that came without a type or amount is "not defined". The driver
+   can list only those, and set עלונים / חוברות / … + amount + details; it is
+   kept in the route (and the saved route) until he changes it, and shows in
+   the same boxes as every other address. */
+function isUndefinedStop(s){
+  if (!s || s.kind || s.tehilim || state.routeKind === 'books') return false;
+  if (partsOf(s).some(p=> p.kind || p.qtyLabel || p.qty != null)) return false;
+  return qtyByUnit(s).length === 0;
+}
+function fillKindSelect(id, cur){
+  const el = els(id); if (!el) return;
+  const v = cur || el.value || 'regular';
+  el.innerHTML = kindChoices().map(c=> `<option value="${c.k}">${escapeHtml(c.l)}</option>`).join('');
+  el.value = [...el.options].some(o=> o.value === v) ? v : 'regular';
+}
+// generic "which type?" dialog. parts: [{label, qty}] → an amount box for each
+function openKindDialog({ title, hint, kind, parts, details, okText, onSave }){
+  const old = document.getElementById('kindOverlay'); if (old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'kindOverlay';
+  ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:340;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;';
+  let k = kind || 'regular';
+  ov.innerHTML = `<div class="card move-dialog" style="max-height:92vh;overflow:auto">
+      <h2>${title}</h2>
+      ${hint ? `<p class="hint">${hint}</p>` : ''}
+      <label class="field-label">סוג המשלוח</label>
+      <div class="kind-pick">${kindChoices().map(c=> `<button type="button" class="btn ${c.k===k?'btn-primary':'btn-secondary'}" data-kk="${c.k}">${escapeHtml(c.l)}</button>`).join('')}
+        <button type="button" class="btn btn-ghost" id="kdNewCat">+ קטגוריה חדשה</button></div>
+      ${parts ? parts.map((p,i)=> `<div class="field"><label class="field-label">כמות${parts.length > 1 ? ' — ' + escapeHtml(p.label || ('משלוח ' + (i+1))) : ''}</label>
+          <input type="number" class="kd-qty" data-i="${i}" min="0" inputmode="numeric" value="${p.qty != null ? p.qty : ''}" placeholder="לא חובה"></div>`).join('') : ''}
+      ${details != null ? `<div class="field"><label class="field-label">פרטים (קומה, דירה, שם, טלפון…) — לא חובה</label><textarea id="kdDetails" style="min-height:56px">${escapeHtml(details)}</textarea></div>` : ''}
+      <div class="row" style="gap:8px;margin-top:10px">
+        <button class="btn btn-primary" id="kdOk" style="flex:2">${okText || '✓ שמור'}</button>
+        <button class="btn btn-ghost" id="kdCancel" style="flex:1">ביטול</button>
+      </div></div>`;
+  document.body.appendChild(ov);
+  const wireKinds = ()=> ov.querySelectorAll('[data-kk]').forEach(b=> b.addEventListener('click', ()=>{
+    k = b.dataset.kk; ov.querySelectorAll('[data-kk]').forEach(x=>{ x.classList.toggle('btn-primary', x===b); x.classList.toggle('btn-secondary', x!==b); }); }));
+  wireKinds();
+  ov.querySelector('#kdNewCat').addEventListener('click', ()=>{
+    const label = (prompt('שם הקטגוריה החדשה (למשל: לוחות שנה):') || '').trim(); if (!label) return;
+    const price = parseFloat(prompt(`מחיר למשלוח של "${label}" (₪):`, '10')); 
+    const c = addCategory(label, isNaN(price) ? 0 : price); if (!c) return;
+    const nb = document.createElement('button'); nb.type = 'button'; nb.className = 'btn btn-secondary'; nb.dataset.kk = 'x_' + c.id; nb.textContent = '🏷 ' + c.label;
+    ov.querySelector('#kdNewCat').before(nb); wireKinds(); nb.click();
+  });
+  const close = ()=> ov.remove();
+  ov.addEventListener('click', e=>{ if (e.target === ov) close(); });
+  ov.querySelector('#kdCancel').addEventListener('click', close);
+  ov.querySelector('#kdOk').addEventListener('click', ()=>{
+    const qtys = [...ov.querySelectorAll('.kd-qty')].map(x=> x.value.trim() === '' ? null : Math.max(0, parseInt(x.value, 10) || 0));
+    const det = ov.querySelector('#kdDetails');
+    close(); onSave({ kind: k, qtys, details: det ? det.value.trim() : null });
+  });
+}
+function addCategory(label, price){
+  label = String(label || '').trim(); if (!label) return null;
+  const cats = state.settings.categories = state.settings.categories || [];
+  const ex = cats.find(c=> c.label === label); if (ex){ toast('יש כבר קטגוריה בשם הזה'); return ex; }
+  const c = { id: newId().slice(0, 8), label, price: Math.max(0, +price || 0) };
+  cats.push(c); persistKey('settings', state.settings);
+  toast(`נוספה קטגוריה "${label}" · ₪${c.price} למשלוח`);
+  return c;
+}
+function renderCategories(){
+  const box = els('categoriesList'); if (!box) return;
+  const cats = customCats();
+  box.innerHTML = cats.length ? cats.map(c=> `<div class="row" style="gap:6px;align-items:center;margin-bottom:6px">
+      <input type="text" value="${escapeHtml(c.label)}" data-catlabel="${c.id}" style="flex:2">
+      <input type="number" value="${c.price}" min="0" step="0.5" data-catprice="${c.id}" style="flex:1;max-width:110px">
+      <span class="hint" style="margin:0;flex:none;min-width:auto">₪</span>
+      <button class="btn btn-ghost" data-catdel="${c.id}" type="button" style="flex:none;min-width:auto;color:var(--danger)">🗑</button></div>`).join('')
+    : '<p class="hint" style="margin:0">אין עדיין קטגוריות נוספות.</p>';
+  const save = ()=>{ persistKey('settings', state.settings); };
+  box.querySelectorAll('[data-catlabel]').forEach(i=> i.addEventListener('change', ()=>{ const c = cats.find(x=> x.id === i.dataset.catlabel); if (c && i.value.trim()){ c.label = i.value.trim(); save(); renderReport(); toast('נשמר'); } }));
+  box.querySelectorAll('[data-catprice]').forEach(i=> i.addEventListener('change', ()=>{ const c = cats.find(x=> x.id === i.dataset.catprice); if (c){ c.price = Math.max(0, +i.value || 0); save(); renderReport(); toast(`המחיר של "${c.label}" עודכן ל-₪${c.price}`); } }));
+  box.querySelectorAll('[data-catdel]').forEach(b=> b.addEventListener('click', ()=>{
+    const c = cats.find(x=> x.id === b.dataset.catdel); if (!c) return;
+    const used = (state.deliveryLog || []).some(e=> e.kind === 'x_' + c.id);
+    if (used){ toast(`יש משלוחים בדוח מסוג "${c.label}" — שנה אותם קודם לסוג אחר`); return; }
+    if (!confirm(`למחוק את הקטגוריה "${c.label}"?`)) return;
+    state.settings.categories = cats.filter(x=> x !== c); save(); renderReport();
+  }));
+}
+// set the type / amount / details of stops (one, or many at once)
+function applyStopKind(st, kind, qtys, details){
+  const base = kind === 'tehilim' ? 'regular' : kind, unit = unitOfKind(base);
+  st.kind = base; st.tehilim = kind === 'tehilim'; st.qtyLabel = unit;
+  const ps = st.parts && st.parts.length ? st.parts : null;
+  if (ps){
+    ps.forEach((p,i)=>{ p.kind = base; p.qtyLabel = unit; if (qtys && i < qtys.length) p.qty = qtys[i]; });
+    st.qty = ps.every(p=> p.qty != null) ? ps.reduce((a,p)=> a + (+p.qty || 0), 0) : null;
+  } else if (qtys && qtys.length) st.qty = qtys[0];
+  if (details){ const cur = st.notes || ''; if (!cur.includes(details)) st.notes = cur ? cur + ' · ' + details : details; }
+  // today's report lines of this address follow
+  const today = ymd(), lk = kind === 'tehilim' ? 'tehilim' : base;
+  (state.deliveryLog || []).forEach(x=>{ if (isKeyOfStop(x.key, st.id, today)){ if (kindGroup(x.kind) !== kindGroup(lk)) x.price = null; x.kind = lk; } });
+}
+function openDefineStops(indices){
+  const sts = indices.map(i=> state.stops[i]).filter(Boolean); if (!sts.length) return;
+  const one = sts.length === 1 ? sts[0] : null;
+  const cur = one ? (one.tehilim ? 'tehilim' : (one.kind || (isUndefinedStop(one) ? 'regular' : stopKind(one)))) : 'regular';
+  openKindDialog({
+    title: one ? `🏷 ${escapeHtml(displayAddr(one.raw))}` : `🏷 הגדרת ${sts.length} כתובות`,
+    hint: one ? 'נשמר בכתובת (וגם במסלול השמור) עד שתשנה.' : 'כל הכתובות המסומנות יקבלו את הסוג הזה. כמות לכל כתובת — אחר כך ב-🏷 של כל אחת.',
+    kind: cur,
+    parts: one ? (partsOf(one).length > 1 ? partsOf(one).map(p=> ({ label: partLabel(p), qty: p.qty })) : [{ qty: one.qty }]) : null,
+    details: one ? '' : null,
+    onSave: ({kind, qtys, details})=>{
+      sts.forEach(st=> applyStopKind(st, kind, one ? qtys : null, one ? details : null));
+      persistKey('deliveryLog', state.deliveryLog || []);
+      persistTodayRoute(); syncOpenSavedRoute(); renderResult();
+      toast(one ? `נשמר: ${kindChoiceLabel(kind)}${qtys[0] != null ? ' · ' + qtys.filter(q=> q != null).reduce((a,b)=> a+b, 0) : ''} ✓` : `${sts.length} כתובות הוגדרו "${kindChoiceLabel(kind)}" ✓`);
+    } });
+}
+document.addEventListener('change', (e)=>{ if (e.target && e.target.id === 'onlyUndefToggle') renderStopList(); });
+document.addEventListener('click', (e)=>{
+  const b = e.target && e.target.closest && e.target.closest('#undefBulkBtn'); if (!b) return;
+  const idx = state.stops.map((s,i)=> isUndefinedStop(s) ? i : -1).filter(i=> i >= 0);
+  if (!idx.length){ toast('אין כתובות לא מוגדרות'); return; }
+  openDefineStops(idx);
+});
+document.addEventListener('click', (e)=>{
+  const b = e.target && e.target.closest && e.target.closest('#addCatBtn'); if (!b) return;
+  const c = addCategory(els('newCatLabel').value, els('newCatPrice').value);
+  if (c){ els('newCatLabel').value = ''; els('newCatPrice').value = ''; renderReport(); }
+});
+
 function setTehilim(indices, on){
   const today = ymd();
   indices.forEach(i=>{
-    const st = state.stops[i]; if (!st || ['books','booklets'].includes(stopKind(st))) return;
+    const st = state.stops[i]; if (!st || kindGroup(stopKind(st)) !== 'leaflets') return;
     st.tehilim = !!on;
     (state.deliveryLog || []).forEach(x=>{ if (isKeyOfStop(x.key, st.id, today)) x.kind = on ? 'tehilim' : 'regular'; });
   });
@@ -2087,6 +2222,8 @@ function normalizeSettings(v){
     dividedStreets: Array.isArray(s.dividedStreets) ? s.dividedStreets : ['הרצוג'],
     logTrash: Array.isArray(s.logTrash) ? s.logTrash : [],
     stopTrash: Array.isArray(s.stopTrash) ? s.stopTrash : [],
+    // extra delivery types the driver adds himself: [{id, label, price}]
+    categories: Array.isArray(s.categories) ? s.categories.filter(c=> c && c.id && c.label) : [],
   };
 }
 function ymd(d){ d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
@@ -2100,7 +2237,12 @@ function isBooksStop(stop){
 function inSpecialWeek(dateStr){
   return (state.settings.specialWeeks || []).some(w=> w.from && w.to && dateStr >= w.from && dateStr <= w.to);
 }
+// extra categories → kind key "x_<id>"
+function customCats(){ return (state.settings && state.settings.categories) || []; }
+function customCat(k){ return /^x_/.test(String(k||'')) ? customCats().find(c=> 'x_' + c.id === k) || null : null; }
+function isCustomKind(k){ return !!customCat(k); }
 function entryKind(e){
+  if (isCustomKind(e.kind)) return e.kind;
   if (e.kind === 'books') return 'books';
   if (e.kind === 'booklets') return 'booklets';
   if (e.kind === 'tehilim') return 'tehilim';
@@ -2108,7 +2250,7 @@ function entryKind(e){
 }
 // What kind a stop counts as in the report
 function stopKind(stop){
-  if (stop.kind === 'books' || stop.kind === 'booklets') return stop.kind;
+  if (stop.kind === 'books' || stop.kind === 'booklets' || isCustomKind(stop.kind)) return stop.kind;
   if (isBooksStop(stop)) return 'books';
   if (!stop.kind && isBookletsUnit(qtyUnit(stop))) return 'booklets';
   return stop.tehilim ? 'tehilim' : 'regular';
@@ -2121,11 +2263,18 @@ function partKind(stop, part){
   return (k === 'regular' && stop.tehilim) ? 'tehilim' : k;
 }
 // books / booklets / leaflets are separate groups; switching group resets a hand-typed price
-function kindGroup(k){ return k === 'books' ? 'books' : k === 'booklets' ? 'booklets' : 'leaflets'; }
+function kindGroup(k){ return isCustomKind(k) ? k : k === 'books' ? 'books' : k === 'booklets' ? 'booklets' : 'leaflets'; }
 // A price typed by hand (for the route, or for one delivery) always wins.
-function entryPrice(e){ return (e.price != null && e.price !== '') ? (+e.price || 0) : (+state.settings.prices[entryKind(e)] || 0); }
-const KIND_LABEL = { regular: 'רגיל', special: 'שבוע מיוחד', books: 'ספרים', tehilim: 'כולל תהילים', booklets: 'חוברות' };
-function kindText(e){ return e.kind === 'books' ? (packageLabel(entryPrice(e)) || 'ספרים') : KIND_LABEL[entryKind(e)]; }
+function kindPrice(k){ const c = customCat(k); return c ? (+c.price || 0) : (+state.settings.prices[k] || 0); }
+function entryPrice(e){ return (e.price != null && e.price !== '') ? (+e.price || 0) : kindPrice(entryKind(e)); }
+const KIND_LABEL = { regular: 'רגיל', special: 'שבוע מיוחד', books: 'ספרים', tehilim: 'תהילים + מתנה', booklets: 'חוברות' };
+function kindLabel(k){ const c = customCat(k); return c ? c.label : (KIND_LABEL[k] || 'רגיל'); }
+function kindText(e){ return e.kind === 'books' ? (packageLabel(entryPrice(e)) || 'ספרים') : kindLabel(entryKind(e)); }
+// what the driver picks: the type of a file / an address / a delivery
+function kindChoices(){ return [ { k:'regular', l:'📦 עלונים' }, { k:'tehilim', l:'📖 תהילים + מתנה' }, { k:'booklets', l:'📘 חוברות' }, { k:'books', l:'📚 ספרים' },
+  ...customCats().map(c=> ({ k:'x_' + c.id, l:'🏷 ' + c.label })) ]; }
+function kindChoiceLabel(k){ const c = kindChoices().find(x=> x.k === k); return c ? c.l : kindLabel(k); }
+function unitOfKind(k){ const c = customCat(k); return c ? c.label : k === 'booklets' ? 'חוברות' : k === 'books' ? 'ספרים' : 'עלונים'; }
 
 function currentRouteName(){
   if (state.routeName) return state.routeName;
@@ -2217,7 +2366,8 @@ function sectionHtml(sec){
     </table></div></div>`;
 }
 const REGULAR_COLS = { key: (e)=> entryKind(e),
-  list: [ { key:'regular', label:'רגיל' }, { key:'special', label:'שבוע מיוחד' }, { key:'tehilim', label:'כולל תהילים' } ] };
+  list: [ { key:'regular', label:'רגיל' }, { key:'special', label:'שבוע מיוחד' }, { key:'tehilim', label:'תהילים + מתנה' } ] };
+const CUSTOM_COLS = { key: (e)=> e.kind, get list(){ return customCats().map(c=> ({ key:'x_' + c.id, label: `${c.label} (₪${c.price})` })); } };
 const BOOKLETS_COLS = { key: ()=> 'booklets', list: [ { key:'booklets', label:'חוברות' } ] };
 const BOOKS_COLS = { key: (e)=> packageLabel(entryPrice(e)) || ('₪' + entryPrice(e)),
   get list(){ return [ ...PACKAGES.map(p=>({ key:p.label, label:`${p.label} (₪${p.price})` })),
@@ -2243,26 +2393,40 @@ function renderReport(){
 
   const all = (state.deliveryLog || []).filter(e=> (e.date||'').slice(0,7) === month)
     .sort((a,b)=> (a.date+(a.time||'')).localeCompare(b.date+(b.time||'')));
-  const regular = all.filter(e=> e.kind !== 'books' && e.kind !== 'booklets');
+  const regular = all.filter(e=> e.kind !== 'books' && e.kind !== 'booklets' && !isCustomKind(e.kind));
   const books = all.filter(e=> e.kind === 'books');
   const booklets = all.filter(e=> e.kind === 'booklets');
+  const customs = all.filter(e=> isCustomKind(e.kind));
   state.lastBooksEntries = books;
   const secR = reportSection('📦 משלוחים רגילים (עלונים)', regular, REGULAR_COLS);
   const secB = reportSection('📚 משלוחי ספרים', books, BOOKS_COLS);
   const secK = reportSection('📘 משלוחי חוברות', booklets, BOOKLETS_COLS);
-  const grand = secR.tot.sum + secB.tot.sum + secK.tot.sum;
+  const secX = reportSection('🏷 קטגוריות נוספות', customs, CUSTOM_COLS);
+  const grand = secR.tot.sum + secB.tot.sum + secK.tot.sum + secX.tot.sum;
 
   els('reportTotals').innerHTML = `
     <div class="stat-box"><div class="num">${all.length}</div><div class="lbl">כתובות שנמסרו</div></div>
     <div class="stat-box"><div class="num">₪${secR.tot.sum.toLocaleString('he-IL')}</div><div class="lbl">רגילים (${secR.tot.n})</div></div>
     <div class="stat-box"><div class="num">₪${secB.tot.sum.toLocaleString('he-IL')}</div><div class="lbl">ספרים (${secB.tot.n})</div></div>
     ${secK.tot.n ? `<div class="stat-box"><div class="num">₪${secK.tot.sum.toLocaleString('he-IL')}</div><div class="lbl">חוברות (${secK.tot.n})</div></div>` : ''}
+    ${secX.cols.map(c=> { const es = customs.filter(e=> e.kind === c.key), sum = es.reduce((a,e)=> a + entryPrice(e), 0);
+      return `<div class="stat-box"><div class="num">₪${sum.toLocaleString('he-IL')}</div><div class="lbl">${escapeHtml(customCat(c.key).label)} (${es.length})</div></div>`; }).join('')}
     <div class="stat-box"><div class="num">₪${grand.toLocaleString('he-IL')}</div><div class="lbl">סה"כ לחודש</div></div>`;
   const show = els('reportShow') ? els('reportShow').value : 'all';
   els('reportTable').innerHTML = (show === 'all' || show === 'regular' ? sectionHtml(secR) : '') + (show === 'all' || show === 'books' ? sectionHtml(secB) : '')
-    + ((show === 'all' && secK.tot.n) || show === 'booklets' ? sectionHtml(secK) : '');
+    + ((show === 'all' && secK.tot.n) || show === 'booklets' ? sectionHtml(secK) : '')
+    + ((show === 'all' && secX.tot.n) || show === 'custom' ? sectionHtml(secX) : '');
 
-  let detailEntries = show === 'books' ? books : show === 'regular' ? regular : show === 'booklets' ? booklets : all;
+  let detailEntries = show === 'books' ? books : show === 'regular' ? regular : show === 'booklets' ? booklets : show === 'custom' ? customs : all;
+  // the type lists (filter, manual add, bulk change) include the extra categories
+  if (els('rfKind')){ const el = els('rfKind'), cur = el.value;
+    el.innerHTML = '<option value="">הכל</option><option value="regular">📦 עלונים רגיל</option><option value="special">⭐ שבוע מיוחד</option><option value="tehilim">📖 תהילים + מתנה</option><option value="booklets">📘 חוברות</option><option value="books">📚 ספרים</option>'
+      + customCats().map(c=> `<option value="x_${c.id}">🏷 ${escapeHtml(c.label)}</option>`).join('');
+    el.value = [...el.options].some(o=> o.value === cur) ? cur : ''; }
+  if (els('manualKind')){ const el = els('manualKind'), cur = el.value || 'regular';
+    el.innerHTML = kindChoices().map(c=> `<option value="${c.k}">${escapeHtml(c.l)}</option>`).join(''); el.value = [...el.options].some(o=> o.value === cur) ? cur : 'regular'; }
+  if (els('bulkKindBtns')) els('bulkKindBtns').innerHTML = kindChoices().map(c=> `<button class="btn btn-secondary" data-bulkkind="${c.k}" type="button">${escapeHtml(c.l)}</button>`).join('');
+  renderCategories();
   // filters — pick a group (kind / route / day / text) to change it all at once
   const fillSel = (id, values, fmt)=>{ const el = els(id); if (!el) return; const cur = el.value;
     el.innerHTML = '<option value="">הכל</option>' + values.map(v=>`<option value="${escapeHtml(v)}">${escapeHtml(fmt ? fmt(v) : v)}</option>`).join('');
@@ -2271,7 +2435,7 @@ function renderReport(){
   fillSel('rfDay', [...new Set(all.map(e=> e.date))].sort(), fmtDay);
   const fK = els('rfKind') ? els('rfKind').value : '', fR = els('rfRoute') ? els('rfRoute').value : '',
         fD = els('rfDay') ? els('rfDay').value : '', fT = els('rfText') ? els('rfText').value.trim() : '';
-  detailEntries = detailEntries.filter(e=> (!fK || ((fK === 'books' || fK === 'booklets') ? e.kind === fK : e.kind !== 'books' && e.kind !== 'booklets' && entryKind(e) === fK))
+  detailEntries = detailEntries.filter(e=> (!fK || ((fK === 'books' || fK === 'booklets' || isCustomKind(fK)) ? e.kind === fK : e.kind !== 'books' && e.kind !== 'booklets' && entryKind(e) === fK))
     && (!fR || e.route === fR) && (!fD || e.date === fD)
     && (!fT || (e.address||'').includes(fT) || (e.note||'').includes(fT)));
   if (els('reportSelAllLbl')) els('reportSelAllLbl').textContent = `סמן את כל ${detailEntries.length} המוצגים`;
@@ -2281,7 +2445,7 @@ function renderReport(){
     <div class="saved-route-row report-row ${reportSel.has(e.id)?'sel':''}">
       <input type="checkbox" class="report-sel" data-sel="${e.id}" ${reportSel.has(e.id)?'checked':''}>
       <div style="flex:1;min-width:0"><div class="saved-route-name">${escapeHtml(e.address)}${pk?` <span class="badge badge-accent">${pk}</span>`:''}${e.qty!=null?` <span class="badge">${e.qty}</span>`:''}</div>
-        <div class="saved-route-sub">${fmtDay(e.date)} ${e.time||''} · ${escapeHtml(e.route||'')} · ${e.kind==='books'?'ספרים':KIND_LABEL[entryKind(e)]}${e.qty!=null && e.kind==='booklets' ? ' · '+e.qty+' חוברות' : ''} · <b>₪${entryPrice(e)}</b>${e.price!=null?' (ידני)':''}${e.manual?' · נוסף ידנית':''}</div>
+        <div class="saved-route-sub">${fmtDay(e.date)} ${e.time||''} · ${escapeHtml(e.route||'')} · ${e.kind==='books'?'ספרים':escapeHtml(kindLabel(entryKind(e)))}${e.qty!=null ? ' · '+e.qty+' '+escapeHtml(unitOfKind(e.kind)) : ''} · <b>₪${entryPrice(e)}</b>${e.price!=null?' (ידני)':''}${e.manual?' · נוסף ידנית':''}</div>
         ${e.note?`<div class="stop-notes">📝 ${escapeHtml(e.note)}</div>`:''}</div>
       <div style="display:flex;gap:6px">
       <button class="btn btn-secondary report-edit" data-editlog="${e.id}" title="ערוך">✏️ ערוך</button>
@@ -2380,20 +2544,20 @@ function renderStopTrash(){
 }
 
 /* ---------- editing deliveries in the monthly report ---------- */
-const KIND_CHOICES = [ { k:'regular', l:'📦 עלונים' }, { k:'tehilim', l:'📖 עלונים כולל תהילים' }, { k:'booklets', l:'📘 חוברות' }, { k:'books', l:'📚 ספרים' } ];
+
 function openLogEdit(e){
   const old = document.getElementById('logEditOverlay'); if (old) old.remove();
   const ov = document.createElement('div');
   ov.id = 'logEditOverlay';
   ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:330;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;';
-  const curKind = ['books','tehilim','booklets'].includes(e.kind) ? e.kind : 'regular';
+  const curKind = (['books','tehilim','booklets'].includes(e.kind) || isCustomKind(e.kind)) ? e.kind : 'regular';
   ov.innerHTML = `
     <div class="card log-edit-card">
       <h2>✏️ עריכת משלוח בדוח</h2>
       ${(()=>{ const others = [...reportSel].filter(id=> id !== e.id).length;
         return others ? `<label class="check-row multi-edit-note"><input type="checkbox" id="leAll" checked> להחיל את השינויים על כל <b>${others + 1}</b> המשלוחים המסומנים (סוג, סכום, מסלול, תאריך, כמות, הערה — רק מה ששינית כאן)</label>` : ''; })()}
       <label class="field-label">סוג המשלוח</label>
-      <div class="kind-pick">${KIND_CHOICES.map(c=>`<button type="button" class="btn ${c.k===curKind?'btn-primary':'btn-secondary'}" data-k="${c.k}">${c.l}</button>`).join('')}</div>
+      <div class="kind-pick">${kindChoices().map(c=>`<button type="button" class="btn ${c.k===curKind?'btn-primary':'btn-secondary'}" data-k="${c.k}">${c.l}</button>`).join('')}</div>
       <div id="lePkgs" class="row" style="gap:6px;margin:8px 0;${curKind==='books'?'':'display:none'}">${PACKAGES.map(p=>`<button type="button" class="btn btn-secondary le-pkg" data-p="${p.price}" style="min-width:0;padding:8px 6px">${p.label}<br><small>₪${p.price}</small></button>`).join('')}</div>
       <div class="field"><label class="field-label">כתובת</label><input type="text" id="leAddr"></div>
       <div class="row" style="gap:8px">
@@ -2485,16 +2649,16 @@ function openLogEdit(e){
     const v = els('bulkDate').value; if (!v){ toast('בחר תאריך'); return; }
     applyBulk(`להעביר לתאריך ${fmtDay(v)}`, e=>{ e.date = v; });
   });
-  document.querySelectorAll('[data-bulkkind]').forEach(b=> b.addEventListener('click', ()=>{
+  document.addEventListener('click', ev=>{ const b = ev.target.closest && ev.target.closest('[data-bulkkind]'); if (!b) return;
     if (!reportSel.size){ toast('סמן קודם כתובות ברשימה'); return; }
-    const k = b.dataset.bulkkind, label = KIND_CHOICES.find(c=> c.k===k).l;
+    const k = b.dataset.bulkkind, label = kindChoiceLabel(k);
     if (!confirm(`לשנות ${reportSel.size} משלוחים ל"${label}"?\nהסכום שלהם יחושב לפי המחיר הקבוע של הסוג החדש (אפשר לשנות אחר כך ב-✏️).`)) return;
     state.deliveryLog.forEach(e=>{ if (reportSel.has(e.id)){
       if (kindGroup(e.kind) !== kindGroup(k)) e.price = null;
       e.kind = k; e.edited = true; } });
     persistKey('deliveryLog', state.deliveryLog);
     const n = reportSel.size; reportSel.clear(); renderReport(); toast(`${n} משלוחים עודכנו ✓`);
-  }));
+  });
   els('reportBulkDel').addEventListener('click', ()=>{
     if (!reportSel.size){ toast('סמן קודם כתובות ברשימה'); return; }
     if (!confirm(`למחוק ${reportSel.size} משלוחים מהדוח? (אפשר לשחזר אחר כך)`)) return;
@@ -2561,7 +2725,8 @@ function openActionDialog({ title, isBooks, note, price, autoPrice, allowKind, o
 function openStopAction(idx){
   const st = state.stops[idx]; if (!st) return;
   const books = isBooksStop(st);
-  const auto = books ? state.settings.prices.books : st.tehilim ? state.settings.prices.tehilim : (inSpecialWeek(ymd()) ? state.settings.prices.special : state.settings.prices.regular);
+  const sk = stopKind(st);
+  const auto = books ? state.settings.prices.books : sk === 'regular' ? (inSpecialWeek(ymd()) ? state.settings.prices.special : state.settings.prices.regular) : kindPrice(sk);
   openActionDialog({ title: `${idx+1}. ${st.raw}`, isBooks: books, note: st.actionNote || '', price: st.chargedPrice ?? null,
     autoPrice: (state.routePrice != null && state.routePrice !== '') ? state.routePrice : auto,
     onSave: ({note, price})=>{
@@ -2605,7 +2770,7 @@ function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${
     if (!date || !address){ toast('מלא תאריך וכתובת'); return; }
     for (let i = 0; i < count; i++){
       state.deliveryLog.push({ id:newId(), key:'manual|'+newId(), date, time:'', address, route:'הוספה ידנית',
-        kind: ['books','tehilim','booklets'].includes(els('manualKind').value) ? els('manualKind').value : 'regular', manual:true,
+        kind: (['books','tehilim','booklets'].includes(els('manualKind').value) || isCustomKind(els('manualKind').value)) ? els('manualKind').value : 'regular', manual:true,
         price: els('manualPrice').value.trim() === '' ? null : Math.max(0, parseFloat(els('manualPrice').value) || 0) });
     }
     persistKey('deliveryLog', state.deliveryLog);
@@ -2750,20 +2915,24 @@ function migrateQty(s){
 }
 // quantities of a stop grouped by unit: [{unit, n}] — "17 חוברות" + "50 עלונים"
 const KIND_UNIT = { regular:'עלונים', tehilim:'עלונים', booklets:'חוברות', books:'ספרים' };
+function partUnit(k){ return KIND_UNIT[k] || (customCat(k) ? customCat(k).label : null); }
 function qtyByUnit(s){
   const ps = partsOf(s);
   if (ps.length > 1 && ps.some(p=> p.qtyLabel || p.kind)){
     // every delivery gets a box — one without a quantity still shows its type ("✓ עלונים")
     const m = new Map();
     ps.forEach(p=>{
-      const u = (p.qtyLabel || (!p.kind && s.qtyLabel)) ? qtyUnit({ qtyLabel: p.qtyLabel || s.qtyLabel }) : (KIND_UNIT[p.kind] || 'יחידות');
+      const u = (p.qtyLabel || (!p.kind && s.qtyLabel)) ? qtyUnit({ qtyLabel: p.qtyLabel || s.qtyLabel }) : (partUnit(p.kind) || 'יחידות');
       const cur = m.get(u) || { n: 0, has: false };
       if (p.qty != null){ cur.n += (+p.qty || 0); cur.has = true; }
       m.set(u, cur);
     });
     return [...m.entries()].map(([unit, v])=> ({ unit, n: v.has ? v.n : '✓' }));
   }
-  return s.qty != null ? [{ unit: qtyUnit(s), n: s.qty }] : [];
+  if (s.qty != null) return [{ unit: qtyUnit(s), n: s.qty }];
+  // a defined address without an amount still shows its type, in the same box
+  if (s.kind) return [{ unit: s.qtyLabel ? qtyUnit(s) : unitOfKind(stopKind(s)), n: '✓' }];
+  return [];
 }
 function unitIcon(u){ return isBooksUnit(u) ? '📚' : isBookletsUnit(u) ? '📘' : '📦'; }
 function qtyBadge(s, big){
@@ -2801,7 +2970,13 @@ function renderStopList(){
     addrCounts.set(key, (addrCounts.get(key)||0) + 1);
   });
 
+  const undefN = state.stops.filter(isUndefinedStop).length;
+  if (els('undefBar')){ els('undefBar').style.display = undefN ? '' : 'none'; els('undefLbl').textContent = `❓ הצג רק כתובות לא מוגדרות (${undefN})`; }
+  if (!undefN && els('onlyUndefToggle')) els('onlyUndefToggle').checked = false;
+  const onlyUndef = els('onlyUndefToggle') && els('onlyUndefToggle').checked;
+  fillKindSelect('addStopKind');
   state.stops.forEach((s, idx)=>{
+    if (onlyUndef && !isUndefinedStop(s)) return;
     const item = document.createElement('div');
     item.className = 'stop-item' + (s.deliveryStatus==='נמסר' ? ' delivered' : s.deliveryStatus==='לא נמסר' ? ' notdelivered' : '');
     if (els('hideDoneToggle') && els('hideDoneToggle').checked && (s.deliveryStatus==='נמסר' || s.deliveryStatus==='לא נמסר')) return;
@@ -2833,6 +3008,7 @@ function renderStopList(){
         ${s.approx || s.unsure ? `<button class="approx-badge" data-fix-idx="${idx}" type="button">⚠ מיקום לא בטוח — 📍 לחץ לתיקון</button>`
           : s.pinSuspect ? `<button class="approx-badge" data-fix-idx="${idx}" type="button">⚠ הסיכה רחוקה משאר הבניינים ברחוב — 📍 בדוק</button>` : ''}
         <div class="stop-meta">${metaBits.map(m=>`<span>${m}</span>`).join('')}</div>
+        ${isUndefinedStop(s) ? `<button class="approx-badge undef-badge" data-def-idx="${idx}" type="button">❓ לא מוגדר (עלונים / חוברות / כמות) — 🏷 לחץ להגדרה</button>` : ''}
         ${statusLine(s)}
         ${actionBox(s, idx)}
         ${windowHtml}
@@ -2843,7 +3019,8 @@ function renderStopList(){
         <button class="mark-btn ok ${s.deliveryStatus==='נמסר'?'on':''}" data-mark-idx="${idx}" data-mark-val="נמסר" title="סמן שנמסר">✓ נמסר</button>
         <button class="mark-btn bad ${s.deliveryStatus==='לא נמסר'?'on':''}" data-mark-idx="${idx}" data-mark-val="לא נמסר" title="סמן שלא נמסר">✗ לא נמסר</button>
         <span class="spacer"></span>
-        ${['books','booklets'].includes(stopKind(s)) ? '' : `<button class="tehilim-btn ${s.tehilim?'on':''}" data-teh-idx="${idx}" type="button" title="משלוח עלונים כולל תהילים">📖 ${s.tehilim ? 'כולל תהילים ✓' : 'תהילים'}</button>`}
+        ${kindGroup(stopKind(s)) !== 'leaflets' ? '' : `<button class="tehilim-btn ${s.tehilim?'on':''}" data-teh-idx="${idx}" type="button" title="תהילים + מתנה">📖 ${s.tehilim ? 'תהילים + מתנה ✓' : 'תהילים + מתנה'}</button>`}
+        <button class="icon-btn" data-def-idx="${idx}" title="סוג המשלוח וכמות" type="button">🏷</button>
         <a class="icon-btn" title="נווט ב-Waze (מהמיקום הנוכחי)" href="${wazeLink(s)}" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 11l18-8-8 18-2-8-8-2z"/></svg>
         </a>
@@ -2868,6 +3045,9 @@ function renderStopList(){
     wrap.appendChild(item);
   });
 
+  wrap.querySelectorAll('[data-def-idx]').forEach(btn=>{
+    btn.addEventListener('click', (e)=>{ e.stopPropagation(); openDefineStops([parseInt(btn.dataset.defIdx)]); });
+  });
   wrap.querySelectorAll('[data-mark-idx]').forEach(btn=>{
     btn.addEventListener('click', (e)=>{
       e.stopPropagation();
@@ -3622,7 +3802,10 @@ async function addStopToRoute(){
       lat = parseFloat(r[0].lat); lon = parseFloat(r[0].lon); label = r[0].display_name;
       addApprox = r[0].precise === false; addCands = r;
     }
+    const ak = els('addStopKind') ? els('addStopKind').value : 'regular';
+    const akBase = ak === 'tehilim' ? 'regular' : ak, aq = els('addStopQty') ? els('addStopQty').value.trim() : '';
     const stop = { approx: addApprox, candidates: addCands, id:newId(), raw:text, name:null, area:null, notes: els('addStopNotes').value.trim() || null,
+      kind: akBase, tehilim: ak === 'tehilim', qtyLabel: unitOfKind(akBase), qty: aq === '' ? null : Math.max(0, parseInt(aq, 10) || 0),
       lat, lon, geocodeStatus:'ok', resolvedLabel:label, windowStart:null, windowEnd:null,
       deliveryStatus:'ממתין' };
     const at = bestInsertIndex(stop);
@@ -3633,7 +3816,7 @@ async function addStopToRoute(){
     // keep the saved route (if this one came from there) in sync
     const savedMsg = (await syncOpenSavedRoute()) ? ' · המסלול השמור עודכן' : '';
     renderResult();
-    input.value = ''; els('addStopNotes').value = ''; addStopPicked = null;
+    input.value = ''; els('addStopNotes').value = ''; if (els('addStopQty')) els('addStopQty').value = ''; addStopPicked = null;
     toast(`נוסף כעצירה ${at+1}: ${label}${savedMsg}`);
   } catch(e){
     toast('לא הצלחתי להוסיף: ' + (e.message || 'שגיאה'));

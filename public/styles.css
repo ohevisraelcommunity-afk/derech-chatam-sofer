@@ -632,3 +632,6 @@ input[type=date],input[type=time]{color-scheme:dark;}
 .mc-pair .btn{min-width:0;padding:7px 10px;font-size:13.5px;}
 .reverse-box{margin-top:14px;padding-top:10px;border-top:1px dashed var(--border);}
 .move-label select{width:100%;margin-top:6px;font-size:15px;padding:8px;}
+.undef-badge{background:rgba(96,165,250,.15);border-color:rgba(96,165,250,.5);color:#93c5fd;}
+.kind-pick{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;}
+.kind-pick .btn{flex:1 1 auto;min-width:0;}

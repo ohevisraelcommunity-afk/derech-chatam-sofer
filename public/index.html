@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=38">
+<link rel="stylesheet" href="styles.css?v=39">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 </head>
 <body>
@@ -81,7 +81,7 @@
       <span class="brand-mark">
         <img src="/icons/logo.png" alt="" style="width:100%;height:100%;border-radius:50%;display:block">
       </span>
-      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 38</small></span>
+      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 39</small></span>
     </div>
     <nav id="mainNav">
       <button data-view="dashboard">בית</button>
@@ -92,6 +92,7 @@
     </nav>
     <div class="user-pill">
       <span id="currentUserName"></span>
+      <button id="tourBtn" type="button" title="סיור — הסבר על כל כפתור">❓ סיור</button>
       <button id="logoutBtn">יציאה</button>
     </div>
   </header>
@@ -326,6 +327,10 @@
             <h2>סדר העצירות</h2>
             <p class="hint">בכל כתובת מסמנים ידנית <b style="color:var(--success)">✓ נמסר</b> או <b style="color:var(--danger)">✗ לא</b> — כדי לדעת בדיוק איפה כבר הייתם. לחיצה נוספת מבטלת את הסימון. גרור כדי לשנות סדר.</p>
             <label class="check-row" style="margin-bottom:10px"><input type="checkbox" id="hideDoneToggle"> הצג רק כתובות שעוד לא סומנו</label>
+            <div class="row no-print" id="dupBar" style="gap:8px;margin-bottom:10px;align-items:center;display:none">
+              <button class="btn btn-secondary" id="joinDupsBtn" type="button" style="flex:none;min-width:auto;padding:7px 12px;font-size:13px">🔗 אחד כתובות זהות</button>
+              <span class="hint" style="margin:0;flex:1;min-width:160px">אותו בנין = קוביה אחת, וכל משלוח עדיין נספר לתשלום בנפרד</span>
+            </div>
             <div class="row no-print" id="undefBar" style="gap:8px;margin-bottom:10px;align-items:center;display:none">
               <label class="check-row" style="margin:0"><input type="checkbox" id="onlyUndefToggle"> <span id="undefLbl">❓ הצג רק כתובות לא מוגדרות</span></label>
               <button class="btn btn-secondary" id="undefBulkBtn" type="button" style="flex:none;min-width:auto;padding:7px 12px;font-size:13px">🏷 הגדר את כולן בבת אחת</button>
@@ -529,7 +534,7 @@
 
 
 
-<script src="app.js?v=38"></script>
+<script src="app.js?v=39"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });

@@ -635,3 +635,14 @@ input[type=date],input[type=time]{color-scheme:dark;}
 .undef-badge{background:rgba(96,165,250,.15);border-color:rgba(96,165,250,.5);color:#93c5fd;}
 .kind-pick{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;}
 .kind-pick .btn{flex:1 1 auto;min-width:0;}
+#tourBtn{margin-inline-end:6px}
+#tourShade{position:fixed;z-index:398;border-radius:10px;box-shadow:0 0 0 9999px rgba(0,0,0,.62);border:3px solid #fbbf24;pointer-events:none;transition:all .18s ease;}
+#tourTip{position:fixed;z-index:399;margin:0;padding:14px 16px;box-shadow:0 10px 30px rgba(0,0,0,.45);border:1px solid #fbbf24;}
+#tourTip h3{margin:2px 0 6px;font-size:18px;color:#fbbf24}
+#tourTip p{margin:0;font-size:15px;line-height:1.55}
+#tourTip .tour-sec{font-size:12px;opacity:.7}
+.user-pill #tourBtn{text-decoration:none;background:rgba(251,191,36,.15);color:#fbbf24;border:1px solid rgba(251,191,36,.5);border-radius:999px;padding:5px 10px;font-weight:700;}
+.user-pill #tourBtn:hover{color:#fde68a;}
+.join-list{display:flex;flex-direction:column;gap:4px;max-height:50vh;overflow:auto;margin:6px 0}
+.join-row{padding:6px 8px;border-radius:8px;border:1px solid var(--border);margin:0}
+.join-row.same{border-color:rgba(251,191,36,.6);background:rgba(251,191,36,.08)}

@@ -2180,6 +2180,119 @@ document.addEventListener('click', (e)=>{
   if (c){ els('newCatLabel').value = ''; els('newCatPrice').value = ''; renderReport(); }
 });
 
+/* ---------- joining addresses of the same building ----------
+   Two (or more) stops that are really the same building become ONE stop
+   ("one box") holding every delivery. Each delivery stays its own line in
+   the monthly report — paid separately. "✂ הפרד" undoes it. */
+function stopAsParts(st){
+  if (st.parts && st.parts.length) return st.parts.map(p=> ({ ...p, srcRaw: p.srcRaw || st.raw }));
+  const notes = [st.name, st.notes].filter(Boolean).join(' · ') || null;
+  return [{ notes, qty: st.qty ?? null, qtyLabel: st.qtyLabel || null, kind: st.tehilim ? 'tehilim' : (st.kind || null),
+    price: st.chargedPrice != null ? st.chargedPrice : (st.basePrice ?? null), srcRaw: st.raw, srcId: st.id, actionNote: st.actionNote || null }];
+}
+function canJoin(sts){
+  const marked = sts.filter(s=> s.deliveryStatus && s.deliveryStatus !== 'ממתין');
+  if (marked.length){ toast(`"${displayAddr(marked[0].raw)}" כבר מסומנת ${marked[0].deliveryStatus} — בטל קודם את הסימון ואז אחד`); return false; }
+  return true;
+}
+function joinStopsInRoute(ids){
+  const sts = state.stops.filter(s=> ids.includes(s.id));
+  if (sts.length < 2 || !canJoin(sts)) return false;
+  const A = sts[0];
+  const parts = sts.flatMap(stopAsParts);
+  A.parts = parts;
+  const units = new Set(parts.map(p=> qtyUnit({ qtyLabel: p.qtyLabel || (p.kind ? partUnit(p.kind) : '') })));
+  A.qty = units.size === 1 && parts.every(p=> p.qty != null) ? parts.reduce((x,p)=> x + (+p.qty||0), 0) : null;
+  A.qtyLabel = units.size === 1 ? (parts[0].qtyLabel || null) : null;
+  A.kind = null; A.tehilim = false; A.name = null; A.chargedPrice = null; A.basePrice = null;
+  A.notes = parts.map(p=> p.notes).filter(Boolean).join(' | ') || null;
+  A.actionNote = parts.map(p=> p.actionNote).filter(Boolean).join(' · ') || null;
+  A.mergedFrom = sts.flatMap(s=> s.mergedFrom || [{ raw: s.raw, route: '' }]);
+  const rest = new Set(sts.slice(1).map(s=> s.id));
+  state.stops = state.stops.filter(s=> !rest.has(s.id));
+  return true;
+}
+function splitStopInRoute(st){
+  if (!st || !st.parts || !canJoin([st])) return 0;
+  const groups = new Map(); st.parts.forEach(p=>{ const k = p.srcRaw || st.raw; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); });
+  if (groups.size < 2) return 0;
+  const pieces = [...groups.entries()].map(([raw, ps], k)=>{
+    const ns = { ...st, id: k === 0 ? st.id : (ps[0].srcId || newId()), raw, parts: ps.length > 1 ? ps : null, mergedFrom: (st.mergedFrom || []).filter(m=> m.raw === raw) };
+    if (ps.length === 1){ const p = ps[0];
+      ns.kind = p.kind === 'tehilim' ? 'regular' : (p.kind || null); ns.tehilim = p.kind === 'tehilim';
+      ns.qty = p.qty ?? null; ns.qtyLabel = p.qtyLabel || null; ns.notes = p.notes || null; ns.basePrice = p.price ?? null; ns.actionNote = p.actionNote || null; }
+    else { const u = new Set(ps.map(p=> qtyUnit({ qtyLabel: p.qtyLabel }))); ns.qty = u.size === 1 && ps.every(p=> p.qty != null) ? ps.reduce((x,p)=> x + (+p.qty||0), 0) : null;
+      ns.qtyLabel = u.size === 1 ? ps[0].qtyLabel : null; ns.kind = null; ns.notes = ps.map(p=> p.notes).filter(Boolean).join(' | '); }
+    return ns;
+  });
+  const i = state.stops.indexOf(st);
+  state.stops.splice(i, 1, ...pieces);
+  return pieces.length;
+}
+// groups of not-yet-marked stops that are the same building
+function findDuplicateStops(){
+  const free = state.stops.filter(s=> !s.deliveryStatus || s.deliveryStatus === 'ממתין');
+  const used = new Set(), groups = [];
+  free.forEach((a, i)=>{
+    if (used.has(a.id)) return;
+    const g = [a];
+    free.slice(i+1).forEach(b=>{ if (!used.has(b.id) && sameAddress({ raw: a.raw }, { raw: b.raw })) g.push(b); });
+    if (g.length > 1){ g.forEach(x=> used.add(x.id)); groups.push(g); }
+  });
+  return groups;
+}
+async function afterJoinChange(msg){
+  state.routeIsManual = true;
+  renderResult();
+  try { if (!state.offline && navigator.onLine !== false) await recomputeRouteGeometry(); } catch(e){}
+  await persistTodayRoute(); await syncOpenSavedRoute(); renderResult(); rememberManualOrder();
+  toast(msg);
+}
+function openJoinStop(idx){
+  const st = state.stops[idx]; if (!st) return;
+  const old = document.getElementById('joinOverlay'); if (old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'joinOverlay';
+  ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:340;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;';
+  const srcs = new Set((st.parts || []).map(p=> p.srcRaw || st.raw));
+  const dist = s=> (st.lat != null && s.lat != null) ? haversineMeters(st.lat, st.lon, s.lat, s.lon) : Infinity;
+  const others = state.stops.map((s,i)=> ({ s, i })).filter(x=> x.s !== st)
+    .map(x=> ({ ...x, same: sameAddress({ raw: st.raw }, { raw: x.s.raw }), d: dist(x.s) }))
+    .sort((a,b)=> (b.same - a.same) || (a.d - b.d)).slice(0, 25);
+  const fmtD = d=> d === Infinity ? '' : d < 1000 ? Math.round(d) + ' מ\'' : (d/1000).toFixed(1) + ' ק"מ';
+  ov.innerHTML = `<div class="card move-dialog" style="max-height:92vh;overflow:auto">
+      <h2>🔗 ${idx+1}. ${escapeHtml(displayAddr(st.raw))}</h2>
+      <p class="hint">סמן את הכתובות שהן <b>אותו בנין</b> — הן יהפכו לקוביה אחת עם כל המשלוחים. <b>כל משלוח נספר לתשלום בנפרד</b> בדוח החודשי.</p>
+      ${srcs.size > 1 ? `<button class="btn btn-secondary btn-block" id="jnSplit" type="button" style="margin-bottom:10px">✂ הפרד בחזרה ל-${srcs.size} כתובות (${[...srcs].map(r=> escapeHtml(displayAddr(r))).join(' / ')})</button>` : ''}
+      <div class="join-list">${others.map(x=> `<label class="check-row join-row${x.same ? ' same' : ''}"><input type="checkbox" value="${x.s.id}" ${x.same ? 'checked' : ''}>
+          <span><b>${x.i+1}.</b> ${escapeHtml(displayAddr(x.s.raw))} ${x.same ? '<span class="badge badge-amber">אותה כתובת</span>' : ''} <small class="hint" style="margin:0">${fmtD(x.d)}${x.s.deliveryStatus && x.s.deliveryStatus !== 'ממתין' ? ' · ' + x.s.deliveryStatus : ''}</small></span></label>`).join('')}</div>
+      <div class="row" style="gap:8px;margin-top:10px">
+        <button class="btn btn-primary" id="jnDo" style="flex:2">🔗 אחד לקוביה אחת</button>
+        <button class="btn btn-ghost" id="jnCancel" style="flex:1">ביטול</button>
+      </div></div>`;
+  document.body.appendChild(ov);
+  const close = ()=> ov.remove();
+  ov.addEventListener('click', e=>{ if (e.target === ov) close(); });
+  ov.querySelector('#jnCancel').addEventListener('click', close);
+  const sp = ov.querySelector('#jnSplit');
+  if (sp) sp.addEventListener('click', async ()=>{ const n = splitStopInRoute(st); if (!n) return; close(); await afterJoinChange(`הופרד ל-${n} כתובות ✓`); });
+  ov.querySelector('#jnDo').addEventListener('click', async ()=>{
+    const ids = [...ov.querySelectorAll('.join-list input:checked')].map(x=> x.value);
+    if (!ids.length){ toast('סמן לפחות כתובת אחת לאיחוד'); return; }
+    if (!joinStopsInRoute([st.id, ...ids])) return;
+    close();
+    await afterJoinChange(`אוחדו ${ids.length + 1} כתובות לקוביה אחת — ${deliveryCount(st)} משלוחים, כל אחד נספר לתשלום ✓`);
+  });
+}
+document.addEventListener('click', async (e)=>{
+  const b = e.target && e.target.closest && e.target.closest('#joinDupsBtn'); if (!b) return;
+  const groups = findDuplicateStops();
+  if (!groups.length){ toast('אין כתובות זהות לאיחוד'); return; }
+  const list = groups.map(g=> '• ' + g.map(s=> displayAddr(s.raw)).join(' + ')).join('\n');
+  if (!confirm(`לאחד לקוביה אחת:\n\n${list}\n\nכל משלוח ימשיך להיספר לתשלום בנפרד. (אפשר להפריד בחזרה ב-🔗)`)) return;
+  let n = 0; groups.forEach(g=>{ if (joinStopsInRoute(g.map(s=> s.id))) n++; });
+  await afterJoinChange(`אוחדו ${n} בנינים ✓ — כל משלוח נספר בנפרד`);
+});
+
 function setTehilim(indices, on){
   const today = ymd();
   indices.forEach(i=>{
@@ -2970,6 +3083,9 @@ function renderStopList(){
     addrCounts.set(key, (addrCounts.get(key)||0) + 1);
   });
 
+  const dupGroups = findDuplicateStops();
+  if (els('dupBar')){ els('dupBar').style.display = dupGroups.length ? '' : 'none';
+    els('joinDupsBtn').textContent = `🔗 אחד כתובות זהות (${dupGroups.reduce((a,g)=> a + g.length, 0)} כתובות ← ${dupGroups.length} קוביות)`; }
   const undefN = state.stops.filter(isUndefinedStop).length;
   if (els('undefBar')){ els('undefBar').style.display = undefN ? '' : 'none'; els('undefLbl').textContent = `❓ הצג רק כתובות לא מוגדרות (${undefN})`; }
   if (!undefN && els('onlyUndefToggle')) els('onlyUndefToggle').checked = false;
@@ -3021,6 +3137,7 @@ function renderStopList(){
         <span class="spacer"></span>
         ${kindGroup(stopKind(s)) !== 'leaflets' ? '' : `<button class="tehilim-btn ${s.tehilim?'on':''}" data-teh-idx="${idx}" type="button" title="תהילים + מתנה">📖 ${s.tehilim ? 'תהילים + מתנה ✓' : 'תהילים + מתנה'}</button>`}
         <button class="icon-btn" data-def-idx="${idx}" title="סוג המשלוח וכמות" type="button">🏷</button>
+        <button class="icon-btn" data-join-idx="${idx}" title="איחוד עם כתובת אחרת באותו בנין (או הפרדה)" type="button">🔗</button>
         <a class="icon-btn" title="נווט ב-Waze (מהמיקום הנוכחי)" href="${wazeLink(s)}" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 11l18-8-8 18-2-8-8-2z"/></svg>
         </a>
@@ -3045,6 +3162,9 @@ function renderStopList(){
     wrap.appendChild(item);
   });
 
+  wrap.querySelectorAll('[data-join-idx]').forEach(btn=>{
+    btn.addEventListener('click', (e)=>{ e.stopPropagation(); openJoinStop(parseInt(btn.dataset.joinIdx)); });
+  });
   wrap.querySelectorAll('[data-def-idx]').forEach(btn=>{
     btn.addEventListener('click', (e)=>{ e.stopPropagation(); openDefineStops([parseInt(btn.dataset.defIdx)]); });
   });
@@ -5252,3 +5372,188 @@ function showLocationBanner(denied){
     switchAuthMode('login');
   }
 })();
+
+/* =========================================================================
+   GUIDED TOUR — "❓ סיור": goes over the app page by page, lights up each
+   button and explains in simple words what it does. Steps whose button
+   isn't on the screen right now (e.g. no route open) are skipped.
+========================================================================= */
+const TOUR = {
+  top: { name:'🧭 התפריט העליון', view:null, steps:[
+    ['#mainNav', 'התפריט הראשי', 'מעבר בין הדפים של האפליקציה: <b>בית</b>, <b>מסלול חדש</b>, <b>לקוחות קבועים</b>, <b>מסלולים שמורים</b> ו<b>דוח חודשי</b>.'],
+    ['.app-ver', 'מספר הגרסה', 'אחרי שמעלים עדכון — לוחצים Ctrl+F5 ובודקים כאן שהמספר התעדכן.'],
+    ['#tourBtn', 'סיור', 'הכפתור הזה פותח את הסיור שוב, מתי שרוצים. אפשר לבחור דף אחד בלבד.'],
+    ['#logoutBtn', 'יציאה', 'יציאה מהחשבון. הנתונים נשמרים — בכניסה הבאה הכל יחכה לך.'],
+  ]},
+  dashboard: { name:'🏠 בית', view:'dashboard', steps:[
+    ['#todaySummaryCard', 'המסלול שלי היום', 'סיכום של המסלול הפתוח: כמה משלוחים, כמה <b>נמסרו</b>, כמה <b>נשארו</b>, מרחק וזמן נסיעה.'],
+    ['#dContinueBtn', 'המשך למסלול', 'פותח את רשימת העצירות והמפה של המסלול הפתוח.'],
+    ['#dDrivingBtn', 'מסך נסיעה', 'מסך גדול לרכב: כתובת אחת בכל פעם, כמות גדולה, כפתורי <b>נמסר / לא נמסר</b> וניווט ב-Waze.'],
+    ['#dHistoryBtn', 'היסטוריה', 'מסלולים שחישבת בעבר — אפשר לפתוח אחד מהם שוב.'],
+  ]},
+  builder: { name:'➕ מסלול חדש', view:'builder', steps:[
+    ['#startInput', 'נקודת התחלה', 'מאיפה יוצאים (למשל היכל חתם סופר או הבית). תוך כדי הקלדה מופיעות הצעות מגוגל — כדאי לבחור אחת מהן.'],
+    ['#endSameAsStart', 'חזרה להתחלה', 'מסומן = בסוף היום חוזרים לנקודת ההתחלה. מורידים את הסימון אם מסיימים במקום אחר.'],
+    ['#routePref', 'העדפת מסלול', '<b>הכי מהיר</b> (מומלץ), הכי קצר, או איזון ביניהם.'],
+    ['#departureTime', 'שעת יציאה', 'לא חובה. לפיה האפליקציה מחשבת שעת הגעה משוערת לכל כתובת.'],
+    ['#globalCityInput', 'עיר משותפת', 'אם כל הכתובות באותה עיר (למשל בית שמש) — כותבים פעם אחת כאן ולא בכל שורה.'],
+    ['#addressRowsContainer', 'רשימת הכתובות', 'כל כתובת בשורה משלה. אפשר לערוך, למחוק, ולהוסיף הערה לשליח לכל כתובת.'],
+    ['#addEmptyRowBtn', 'הוסף כתובת', 'מוסיף שורה ריקה לכתובת נוספת.'],
+    ['#uploadAddrFileBtn', 'העלה קובץ כתובות', 'קורא קובץ PDF / אקסל / וורד. קודם שואלים <b>איזה משלוח זה</b> (עלונים, חוברות, ספרים או קטגוריה שלך) — וכל הכתובות בקובץ נרשמות כך, כולל כמות, טלפון, קומה והערות.'],
+    ['#addrTextarea', 'הדבקת רשימה', 'מדביקים רשימה שלמה (כתובת בכל שורה) ולוחצים "הוסף כתובות מהרשימה".'],
+    ['#pickCustomersBtn', 'לקוחות קבועים', 'בוחרים כתובות מתוך רשימת הלקוחות הקבועים שלך.'],
+    ['#calcRouteBtn', 'חשב מסלול', 'מוצא את כל הכתובות במפה (גוגל) ומסדר אותן <b>כתובת אחרי כתובת לפי הכי מהיר</b>.'],
+  ]},
+  result: { name:'🗺 המסלול והעצירות', view:'result', steps:[
+    ['#routeKindSelect', 'סוג משלוח לדוח', 'אוטומטי לפי הקובץ, או לקבוע שכל המסלול הוא עלונים / ספרים.'],
+    ['#routePriceInput', 'מחיר לכתובת', 'מחיר מיוחד למסלול הזה בלבד. <b>ריק</b> = לפי המחירים שבדוח החודשי.'],
+    ['.summary-figs', 'סיכום', 'כמה משלוחים, כמה ק"מ וכמה זמן נסיעה.'],
+    ['#recalcBtn', 'חשב מחדש', 'מחשב שוב. אם סידרת את הסדר בעצמך — <b>הסדר שלך נשמר</b> ומתעדכנים רק המפה והמרחקים.'],
+    ['#saveRouteBtn', 'שמור מסלול', 'שומר את המסלול ב"מסלולים שמורים" כדי לפתוח אותו שוב בשבוע הבא.'],
+    ['#exportExcelBtn', 'ייצוא לאקסל', 'מוריד את רשימת העצירות לקובץ אקסל.'],
+    ['#fromHereGpsBtn', 'התחל מהכתובת הכי קרובה', 'לפי ה-GPS מוצא את הכתובת הכי קרובה אליך ומתחיל ממנה — <b>בלי לשנות את הסדר</b>, רק ממשיך ממנה.'],
+    ['#reverseRangeBtn', 'הפוך סדר של קטע', 'בוחרים מעצירה עד עצירה והקטע מתהפך — למשל להתחיל מהקצה הרחוק של אזור ולסיים ליד היציאה.'],
+    ['#dayOrderBtn', 'סדר לפי יום שחילקתי', 'מסדר את המסלול באותו סדר שבו חילקת ביום מסוים (לפי השעות בדוח החודשי).'],
+    ['#autoReorderBtn', 'בטל את הסדר שלי', 'מופיע כשסידרת בעצמך. מוחק את הסדר הידני ומסדר מחדש אוטומטית לפי הכי מהיר.'],
+    ['#startDrivingBtn', 'התחל ניווט', 'פותח את מסך הנסיעה לרכב — כתובת אחר כתובת, עם נמסר / לא נמסר וניווט ב-Waze.'],
+    ['#endpointsCard', 'נקודת התחלה וחזור', 'שינוי מאיפה יוצאים ולאן חוזרים במסלול הפתוח. אם סידרת בעצמך — הסדר לא משתנה.'],
+    ['#addStopCard', 'הוספת כתובת למסלול', 'מוסיף כתובת חדשה למסלול הפתוח, במקום הכי נוח. בוחרים <b>סוג משלוח</b> וכמות, ואפשר הערה (קומה, טלפון…).'],
+    ['#navSegmentsCard', 'ניווט ב-Google Maps', 'פותח את המסלול בגוגל מפות בחלקים של 10 עצירות.'],
+    ['#hideDoneToggle', 'רק מה שנשאר', 'מסתיר את הכתובות שכבר סימנת — רואים רק מה שעוד צריך לחלק.'],
+    ['#dupBar', 'אחד כתובות זהות', 'מופיע כשיש באותו מסלול כמה כתובות של אותו בנין. בלחיצה אחת הן הופכות לקוביה אחת — וכל משלוח נספר בנפרד.'],
+    ['#undefBar', 'כתובות לא מוגדרות', 'כתובות בלי סוג או כמות. מסמנים כדי לראות רק אותן, או "הגדר את כולן" בבת אחת.'],
+    ['#tehAllBtn', 'תהילים + מתנה', 'מסמן את כל הכתובות כ"תהילים + מתנה" (מחיר אחר). ברירת המחדל היא עלונים בלבד.'],
+    ['#stopList .zone-head', 'כותרת שכונה', '▲▼ מזיזים את כל השכונה מוקדם/מאוחר יותר, ו-🔃 הופך את סדר השכונה.'],
+    ['#stopList .stop-item', 'כרטיס כתובת', 'מספר העצירה, הכתובת, מרחק מהקודמת, שעת הגעה, טלפונים והערות. בצד — <b>הכמות בגדול</b>.'],
+    ['#stopList .stop-item .qty-col', 'כמות', 'כמה להוריד בכתובת הזו ומה (עלונים / חוברות…). כמה משלוחים באותה כתובת = כמה תיבות.'],
+    ['#stopList .stop-item .action-edit', 'הערת פעולה', 'רושמים מה קרה (למשל "להתקשר", כמה נמסר) או סכום מיוחד לכתובת. נשמר גם בדוח.'],
+    ['#stopList .stop-item [data-mark-val="נמסר"]', 'נמסר', 'לוחצים אחרי שמסרת — נרשם בדוח החודשי לתשלום. לחיצה שוב מבטלת.'],
+    ['#stopList .stop-item [data-mark-val="לא נמסר"]', 'לא נמסר', 'מסמן שלא הצלחת למסור (לא נרשם לתשלום).'],
+    ['#stopList .stop-item .tehilim-btn', 'תהילים + מתנה', 'מסמן שבכתובת הזו מסרת תהילים + מתנה (מחיר אחר).'],
+    ['#stopList .stop-item .stop-actions [data-def-idx]', '🏷 סוג וכמות', 'קובעים לכתובת אם זה עלונים / חוברות / קטגוריה אחרת, כמה, ופרטים. נשמר עד שמשנים.'],
+    ['#stopList .stop-item a.icon-btn', 'ניווט', 'Waze מהמיקום הנוכחי, ו-G = גוגל מפות מהכתובת הקודמת.'],
+    ['#stopList .stop-item [data-join-idx]', '🔗 איחוד כתובות', 'כמה משלוחים באותו בנין (גם אם נכתבו קצת אחרת) → קוביה אחת. <b>כל משלוח עדיין נספר לתשלום בנפרד.</b> מאותו כפתור גם מפרידים בחזרה.'],
+    ['#stopList .stop-item .move-btn', '⇅ שינוי מקום', 'מעביר את הכתובת למקום אחר בסדר, או הופך קטע מכאן ועד עצירה אחרת.'],
+    ['#stopList .stop-item [data-from-idx]', '📍 התחל מכאן', 'המסלול מתחיל מהכתובת הזו וממשיך לפי הסדר (מה שהיה לפניה עובר לסוף).'],
+    ['#stopList .stop-item [data-edit-idx]', 'עריכה', 'תיקון הכתובת או ההערה. כתובת שתוקנה נשארת באותו מקום בסדר.'],
+    ['#stopList .stop-item [data-remove-idx]', 'הסרה', 'מוריד את הכתובת מהמסלול. אפשר להחזיר מ"כתובות שנמחקו" למטה.'],
+    ['#map', 'מפה', 'כל העצירות על המפה עם הקו של המסלול. אפשר ללחוץ על נקודה כדי לראות אותה.'],
+  ]},
+  customers: { name:'👥 לקוחות קבועים', view:'customers', steps:[
+    ['#newCustName', 'לקוח חדש', 'שם, כתובת, אזור וחלון זמן (אם צריך להגיע בשעות מסוימות). לוחצים "שמור לקוח".'],
+    ['#areaFilterCustomers', 'סינון לפי אזור', 'מציג רק לקוחות מאזור מסוים.'],
+    ['#customersList', 'הלקוחות שלי', 'כל הלקוחות הקבועים. אותם אפשר לבחור מהר כשבונים מסלול חדש.'],
+  ]},
+  savedRoutes: { name:'💾 מסלולים שמורים', view:'savedRoutes', steps:[
+    ['#savedRoutesList', 'המסלולים השמורים', 'כל מסלול ששמרת, עם מספר העצירות והכמויות.'],
+    ['#savedRoutesList [data-openroute]', 'פתח', 'פותח את המסלול. כל שינוי שעושים בו (סדר, הוספה, סוג) נשמר גם כאן.'],
+    ['#savedRoutesList [data-delroute]', 'מחיקה', 'מוחק את המסלול השמור.'],
+    ['#mergeCard', 'חיבור מסלולים', 'מסמנים שני מסלולים שמורים ויוצרים מהם מסלול חדש אחד. המקוריים נשארים. אותה כתובת = עצירה אחת עם כל המשלוחים.'],
+    ['#recheckCard', 'בדיקת כתובות מול גוגל', 'בודק שוב את כל הכתובות במסלולים השמורים מול Google Maps, בתוך המכסה החינמית.'],
+  ]},
+  report: { name:'📊 דוח חודשי', view:'report', steps:[
+    ['#reportMonth', 'בחירת חודש', 'בוחרים איזה חודש להציג.'],
+    ['#exportReportBtn', 'ייצוא', 'הורדת הדוח לאקסל או PDF — עלונים, ספרים וחוברות בנפרד.'],
+    ['#reportTotals', 'סיכום החודש', 'כמה כתובות נמסרו וכמה כסף מגיע — לכל סוג ובסה"כ.'],
+    ['#reportShow', 'מה להציג', 'הכל, או רק סוג אחד (עלונים / ספרים / חוברות / קטגוריות נוספות).'],
+    ['#weekFrom', 'שבוע מיוחד', 'מסמנים כאן את השבוע המיוחד של החודש — רק בו העלונים מחושבים במחיר של שבוע מיוחד.'],
+    ['#priceRegular', 'מחירים', 'מחיר לכל סוג: עלונים בשבוע רגיל, שבוע מיוחד, ספרים, תהילים + מתנה, חוברות. לוחצים "שמור מחירים".'],
+    ['#newCatLabel', 'קטגוריה חדשה', 'מוסיפים סוג משלוח משלך עם מחיר (למשל "לוחות שנה ₪20"). הוא מופיע בכל מקום שבוחרים סוג.'],
+    ['#manualAddCard', 'הוספה ידנית לדוח', 'משלוח שלא סומן באפליקציה — מוסיפים כאן תאריך, כתובת, סוג ומחיר.'],
+    ['.report-filters', 'סינון', 'מציג רק סוג / מסלול / יום מסוים, או חיפוש כתובת.'],
+    ['#reportBulkBar', 'שינוי קבוצה', 'מסמנים כמה משלוחים (או "סמן את כל המוצגים") ומשנים לכולם סוג, סכום, מסלול או תאריך — או מוחקים.'],
+    ['#reportDetails', 'כל המשלוחים', 'רשימת כל משלוח בחודש. ✏️ לעריכה של משלוח אחד.'],
+    ['#reportTrash', 'סל מחזור', 'משלוחים שנמחקו מהדוח — אפשר לשחזר אותם.'],
+  ]},
+};
+const TOUR_ORDER = ['top','dashboard','builder','result','savedRoutes','report','customers'];
+let tourState = null;
+function tourVisible(el){
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+}
+function openTourMenu(){
+  const old = document.getElementById('tourMenu'); if (old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'tourMenu';
+  ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:400;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:14px;';
+  ov.innerHTML = `<div class="card move-dialog">
+      <h2>❓ סיור באפליקציה</h2>
+      <p class="hint">הסיור עובר על כל כפתור, מאיר אותו ומסביר מה הוא עושה. אפשר לעבור על הכל או לבחור דף אחד.</p>
+      <button class="btn btn-primary btn-block" data-tour="all" style="margin-bottom:8px">▶ סיור מלא על כל האפליקציה</button>
+      <div class="kind-pick">${TOUR_ORDER.map(k=> `<button class="btn btn-secondary" data-tour="${k}" type="button">${TOUR[k].name}</button>`).join('')}</div>
+      <p class="hint" style="margin:6px 0 0">💡 כדי לראות את ההסבר על הכפתורים של כל כתובת — פתח קודם מסלול (מסלולים שמורים ← פתח).</p>
+      <button class="btn btn-ghost btn-block" id="tourMenuClose" style="margin-top:8px">סגור</button>
+    </div>`;
+  document.body.appendChild(ov);
+  ov.addEventListener('click', e=>{ if (e.target === ov) ov.remove(); });
+  ov.querySelector('#tourMenuClose').addEventListener('click', ()=> ov.remove());
+  ov.querySelectorAll('[data-tour]').forEach(b=> b.addEventListener('click', ()=>{ ov.remove(); startTour(b.dataset.tour === 'all' ? TOUR_ORDER : [b.dataset.tour]); }));
+}
+function startTour(sections){
+  const steps = [];
+  sections.forEach(k=> TOUR[k].steps.forEach(([sel, title, text])=> steps.push({ sec:k, view: TOUR[k].view, sel, title, text })));
+  tourState = { steps, i: -1, dir: 1 };
+  tourGo(1);
+}
+function endTour(){
+  tourState = null;
+  ['tourShade','tourTip'].forEach(id=>{ const e = document.getElementById(id); if (e) e.remove(); });
+  window.removeEventListener('resize', tourPlace); window.removeEventListener('scroll', tourPlace, true);
+}
+function tourGo(dir){
+  const T = tourState; if (!T) return;
+  let i = T.i;
+  for (;;){
+    i += dir;
+    if (i < 0) { i = 0; dir = 1; continue; }
+    if (i >= T.steps.length){ endTour(); toast('הסיור הסתיים ✓ — אפשר לפתוח אותו שוב מ-❓ סיור'); return; }
+    const st = T.steps[i];
+    if (st.view && state.view !== st.view){ try { switchView(st.view); } catch(e){} }
+    let el = document.querySelector(st.sel);
+    // buttons inside a closed "details" (e.g. upload file) — open it
+    if (el && !tourVisible(el)){ const d = el.closest('details'); if (d && !d.open){ d.open = true; } }
+    if (tourVisible(el)){ T.i = i; T.el = el; break; }
+  }
+  T.el.scrollIntoView({ block:'center', behavior:'instant' });
+  tourDraw();
+}
+function tourDraw(){
+  const T = tourState; if (!T) return;
+  const st = T.steps[T.i];
+  let shade = document.getElementById('tourShade'), tip = document.getElementById('tourTip');
+  if (!shade){ shade = document.createElement('div'); shade.id = 'tourShade'; document.body.appendChild(shade);
+    shade.addEventListener('click', e=> e.stopPropagation()); }
+  if (!tip){ tip = document.createElement('div'); tip.id = 'tourTip'; tip.className = 'card'; document.body.appendChild(tip);
+    window.addEventListener('resize', tourPlace); window.addEventListener('scroll', tourPlace, true); }
+  const n = T.steps.length;
+  tip.innerHTML = `<div class="tour-sec">${TOUR[st.sec].name} · ${T.i + 1}/${n}</div>
+    <h3>${st.title}</h3><p>${st.text}</p>
+    <div class="row" style="gap:6px;margin-top:10px">
+      <button class="btn btn-primary" id="tourNext" style="flex:2">${T.i === n - 1 ? 'סיום ✓' : 'הבא ←'}</button>
+      <button class="btn btn-secondary" id="tourPrev" style="flex:1" ${T.i === 0 ? 'disabled' : ''}>→ הקודם</button>
+      <button class="btn btn-ghost" id="tourEnd" style="flex:1">יציאה</button>
+    </div>`;
+  tip.querySelector('#tourNext').addEventListener('click', ()=> tourGo(1));
+  tip.querySelector('#tourPrev').addEventListener('click', ()=> tourGo(-1));
+  tip.querySelector('#tourEnd').addEventListener('click', endTour);
+  tourPlace();
+}
+function tourPlace(){
+  const T = tourState; if (!T || !T.el) return;
+  const shade = document.getElementById('tourShade'), tip = document.getElementById('tourTip'); if (!shade || !tip) return;
+  const r = T.el.getBoundingClientRect(), pad = 6;
+  Object.assign(shade.style, { top: (r.top - pad) + 'px', left: (r.left - pad) + 'px', width: (r.width + pad*2) + 'px', height: (r.height + pad*2) + 'px' });
+  const vw = window.innerWidth, vh = window.innerHeight, tw = Math.min(360, vw - 24);
+  tip.style.width = tw + 'px';
+  const th = tip.offsetHeight;
+  let top = r.bottom + 12;
+  if (top + th > vh - 8) top = r.top - th - 12;
+  if (top < 8) top = Math.max(8, vh - th - 8);
+  let left = r.left + r.width / 2 - tw / 2;
+  left = Math.max(12, Math.min(vw - tw - 12, left));
+  tip.style.top = top + 'px'; tip.style.left = left + 'px';
+}
+document.addEventListener('keydown', e=>{ if (!tourState) return;
+  if (e.key === 'Escape') endTour(); else if (e.key === 'ArrowLeft' || e.key === 'Enter') { e.preventDefault(); tourGo(1); } else if (e.key === 'ArrowRight') tourGo(-1); });
+if (els('tourBtn')) els('tourBtn').addEventListener('click', openTourMenu);

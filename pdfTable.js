@@ -13,7 +13,7 @@
 // the caller then falls back to simpler extraction.
 
 const HEBREW = /[֐-׿]/;
-const BIDI_CTRL = /[‎‏‪-‮⁦-⁩]/g;
+const BIDI_CTRL = /[\u200C-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 
 // Header labels → field. Matched against the header text of each column.
 const HEADER_RULES = [
@@ -67,10 +67,12 @@ function assignFields(labels) {
 // pdftotext -tsv gives Hebrew words in visual (reversed) letter order.
 function logicalWord(w) {
   w = w.replace(BIDI_CTRL, '');
-  if (!HEBREW.test(w)) return w;
+  // some files (Google Sheets) separate words with an invisible zero-width space
+  if (!HEBREW.test(w)) return w.replace(/\u200B+/g, ' ').trim();
   return Array.from(w).reverse().join('')
     // brackets flip when reversed
-    .replace(/[()]/g, (c) => (c === '(' ? ')' : '('));
+    .replace(/[()]/g, (c) => (c === '(' ? ')' : '('))
+    .replace(/\u200B+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function parseTsv(tsv) {
@@ -165,6 +167,44 @@ function findHeader(words) {
   return best;
 }
 
+
+// Fallback for headers whose labels share one text block with other labels
+// (Google Sheets exports: "קומה / .דירה" on two lines, "טלפון נייד ליצירת
+// קשר:" wrapped, tiny gaps between columns). Each text line is split at
+// gaps, and pieces that sit one above the other are joined into one label.
+function findHeaderLoose(words) {
+  const frags = [];
+  for (const ln of groupLines(words)) {
+    const ws = ln.slice().sort((a, b) => b.x1 - a.x1);
+    let cur = null;
+    for (const w of ws) {
+      if (cur && cur.x0 - w.x1 <= 5) { cur.ws.push(w); cur.x0 = Math.min(cur.x0, w.x0); }
+      else { cur = { ws: [w], x0: w.x0, x1: w.x1 }; frags.push(cur); }
+    }
+  }
+  frags.forEach((f) => { f.yc = f.ws.reduce((t, w) => t + w.yc, 0) / f.ws.length; f.y1 = Math.max(...f.ws.map((w) => w.y1)); f.text = cellText(f.ws); });
+  const ys = [...new Set(frags.map((f) => Math.round(f.yc)))].sort((a, b) => a - b);
+  let best = null;
+  for (const y of ys) {
+    const band = frags.filter((f) => Math.abs(f.yc - y) <= 12);
+    if (band.some((f) => /\d{6,}/.test(f.text))) continue; // a data row, not a header
+    const cells = [];
+    band.sort((a, b) => a.yc - b.yc).forEach((f) => {
+      const c = cells.find((c) => Math.min(c.x1, f.x1) - Math.max(c.x0, f.x0) > 2);
+      if (c) { c.fs.push(f); c.x0 = Math.min(c.x0, f.x0); c.x1 = Math.max(c.x1, f.x1); c.y1 = Math.max(c.y1, f.y1); }
+      else cells.push({ fs: [f], x0: f.x0, x1: f.x1, y1: f.y1 });
+    });
+    const cols = cells.map((c) => ({ label: c.fs.map((f) => f.text).join(' '), x0: c.x0, x1: c.x1, y1: c.y1 }));
+    assignFields(cols.map((c) => c.label)).forEach((f, i) => { cols[i].field = f.field; cols[i].label = f.label; });
+    const known = cols.filter((c) => c.field && c.field !== 'extra');
+    const fields = new Set(known.map((c) => c.field));
+    if (fields.has('street') && fields.size >= 3 && (!best || known.length > best.known)) {
+      best = { cols: cols.sort((a, b) => b.x1 - a.x1), known: known.length, yBottom: Math.max(...cols.map((c) => c.y1)) };
+    }
+  }
+  return best;
+}
+
 // Column edges: between each two neighbouring header labels, pick the x with
 // the fewest data words crossing it (the empty gutter between the columns).
 function columnEdges(headerCols, dataWords, shift) {
@@ -222,7 +262,7 @@ function parseDeliveryTable(tsv) {
 
   for (const p of pages) {
     const pw = words.filter((w) => w.page === p);
-    const h = findHeader(pw);
+    const h = findHeader(pw) || findHeaderLoose(pw);
     let shift = 0;
     let data = pw;
     if (h) {
@@ -238,6 +278,8 @@ function parseDeliveryTable(tsv) {
       }
     } else if (!header) {
       continue; // no header yet — can't interpret this page
+    } else if (!pw.some((w) => HEBREW.test(w.text))) {
+      continue; // an overflow page with only "Column 2 / Column 3" — no deliveries
     }
     const cols = header.cols;
     const routeIdx = cols.findIndex((c) => c.field === 'route');
@@ -472,7 +514,9 @@ function entriesFromRows(rows) {
 
     const name = first && last && first === last ? first : [first, last].filter(Boolean).join(' ');
     if (name) notes.push(name);
-    const cityText = [phoneTxt, cityTxt].filter(Boolean).join(' ').replace(/[;,.:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    let cityText = [phoneTxt, cityTxt].filter(Boolean).join(' ').replace(/[;,.:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    // a phone with a missing digit left next to the city → keep it as a phone
+    cityText = cityText.replace(/(^|\s)(\d{6,})(?=\s|$)/g, (m, sp, n) => { if (!phones.includes(n)) phones.push(n); return ' '; }).replace(/\s+/g, ' ').trim();
     if (phones.length) notes.push('טל: ' + phones.join(', '));
     const qtyLabel = (r.qtyLabel || 'כמות').replace(/[:]/g, '').trim();
     // quantity is shown separately (badge + totals), not inside the notes
@@ -492,6 +536,21 @@ function entriesFromRows(rows) {
     if (lowConfidence) lowConfidenceCount++;
     entries.push({ text, notes: notes.join(' · ') || null, lowConfidence, city: normCity(cityText) || null, rowNum: r.num,
       qty, qtyLabel, orders: orderTxt ? [orderTxt] : [], ...(area ? { area } : {}) });
+  }
+
+  // The same city written with typos ("מודעין עילית", "מודידין עילית") or
+  // shortened ("מודיעין") → the way most rows write it
+  {
+    const cnt = {};
+    entries.forEach((e) => { if (e.city) cnt[e.city] = (cnt[e.city] || 0) + 1; });
+    const canon = [];
+    Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]).forEach((c) => {
+      const first = (x) => x.split(' ')[0];
+      const to = canon.find((k) => (c.length >= 4 && levenshtein(c, k) <= 2) || k.startsWith(c + ' ') || c.startsWith(k + ' ')
+        || (!c.includes(' ') && c.length >= 4 && levenshtein(c, first(k)) <= 1));
+      if (!to) canon.push(c); else cnt['→' + c] = to;
+    });
+    entries.forEach((e) => { if (e.city && cnt['→' + e.city]) e.city = cnt['→' + e.city]; });
   }
 
   // Same address more than once (e.g. two orders for one family) → one stop

@@ -4289,10 +4289,10 @@ function renderDrivingScreen(){
     </div>
     <div class="driving-actions">
       <button class="btn btn-primary btn-block btn-lg" id="startLiveNavBtn">נווט (עם הכוונה קולית)</button>
-      <a class="btn btn-secondary btn-block" href="${wazeLink(s)}" target="_blank" rel="noopener">פתח ב-Waze (מהמיקום הנוכחי)</a>
+      <a class="btn btn-secondary btn-block" id="drvWaze" href="${wazeLink(s)}" target="_blank" rel="noopener">פתח ב-Waze (מהמיקום הנוכחי)</a>
       ${(()=>{ const n = googleMapsNextUrl(state.drivingIndex); return n && n.count > 1
-        ? `<a class="btn btn-secondary btn-block" href="${n.url}" target="_blank" rel="noopener">Google Maps · ${n.count} העצירות הבאות ברצף</a>` : ''; })()}
-      <a class="btn btn-secondary btn-block" href="${googleMapsFromPrev(state.drivingIndex)}" target="_blank" rel="noopener">Google Maps לעצירה הזו (מהכתובת הקודמת)</a>
+        ? `<a class="btn btn-secondary btn-block" id="drvGNext" href="${n.url}" target="_blank" rel="noopener">Google Maps · ${n.count} העצירות הבאות ברצף</a>` : ''; })()}
+      <a class="btn btn-secondary btn-block" id="drvGOne" href="${googleMapsFromPrev(state.drivingIndex)}" target="_blank" rel="noopener">Google Maps לעצירה הזו (מהכתובת הקודמת)</a>
       <div class="row" style="gap:10px">
         <button class="btn btn-lg" id="markDeliveredBtn" style="background:var(--success);color:#0d1613;flex:2">✓ נמסר</button>
         <button class="btn btn-lg btn-danger" id="markFailedBtn" style="flex:1">✗ לא נמסר</button>
@@ -5424,7 +5424,19 @@ const TOUR = {
     ['#undefBar', 'כתובות לא מוגדרות', 'כתובות בלי סוג או כמות. מסמנים כדי לראות רק אותן, או "הגדר את כולן" בבת אחת.'],
     ['#tehAllBtn', 'תהילים + מתנה', 'מסמן את כל הכתובות כ"תהילים + מתנה" (מחיר אחר). ברירת המחדל היא עלונים בלבד.'],
     ['#stopList .zone-head', 'כותרת שכונה', '▲▼ מזיזים את כל השכונה מוקדם/מאוחר יותר, ו-🔃 הופך את סדר השכונה.'],
+    ['#stopList .stop-item .grip', 'גרירה', 'מחזיקים כאן וגוררים את הכתובת למעלה או למטה כדי לשנות את הסדר.'],
     ['#stopList .stop-item', 'כרטיס כתובת', 'מספר העצירה, הכתובת, מרחק מהקודמת, שעת הגעה, טלפונים והערות. בצד — <b>הכמות בגדול</b>.'],
+    ['#stopList .stop-item .stop-num', 'מספר העצירה', 'המקום של הכתובת בסדר החלוקה.'],
+    ['#stopList .stop-item .stop-meta', 'מרחק וזמן', 'כמה ק"מ ודקות מהעצירה הקודמת, ושעת הגעה משוערת (אם הוגדרה שעת יציאה).'],
+    ['#stopList .undef-badge', 'לא מוגדר', 'לכתובת הזו אין סוג או כמות. לוחצים ומגדירים: עלונים / חוברות / … וכמה.'],
+    ['#stopList .approx-badge:not(.undef-badge)', 'מיקום לא בטוח', 'גוגל לא בטוח איפה הבניין, או שהסיכה רחוקה משאר הרחוב. לוחצים ומתקנים את הנקודה על המפה — זה נשמר לפעם הבאה.'],
+    ['#stopList .status-line', 'סטטוס', 'מתי סימנת נמסר / לא נמסר.'],
+    ['#stopList .street-box', 'כמה ברחוב', 'בעצירה הראשונה של רחוב רואים כמה משלוחים יש בכל הרחוב, באיזה מספרים וכמה בכל אחד.'],
+    ['#stopList .divider-toggle', 'קו הפרדה', 'אם ברחוב יש גדר/קו הפרדה באמצע (כמו הרצוג) — לוחצים, והאפליקציה תדע לא לחצות.'],
+    ['#stopList .building-box', 'כמה בבניין', 'כשיש כמה משלוחים באותו בניין — כל אחד עם השם, הטלפון והכמות שלו.'],
+    ['#stopList .phone-big', 'טלפון', 'לחיצה מחייגת ישר ללקוח.'],
+    ['#stopList .stop-notes', 'הערות לשליח', 'קומה, דירה, שם, איפה להשאיר — מה שהיה בקובץ או שכתבת.'],
+    ['#stopList .follow-tag', 'תזכורת', 'נוצר מהערת הפעולה שלך (למשל "להתקשר") — כדי לא לשכוח לחזור ללקוח.'],
     ['#stopList .stop-item .qty-col', 'כמות', 'כמה להוריד בכתובת הזו ומה (עלונים / חוברות…). כמה משלוחים באותה כתובת = כמה תיבות.'],
     ['#stopList .stop-item .action-edit', 'הערת פעולה', 'רושמים מה קרה (למשל "להתקשר", כמה נמסר) או סכום מיוחד לכתובת. נשמר גם בדוח.'],
     ['#stopList .stop-item [data-mark-val="נמסר"]', 'נמסר', 'לוחצים אחרי שמסרת — נרשם בדוח החודשי לתשלום. לחיצה שוב מבטלת.'],
@@ -5466,7 +5478,29 @@ const TOUR = {
     ['#reportTrash', 'סל מחזור', 'משלוחים שנמחקו מהדוח — אפשר לשחזר אותם.'],
   ]},
 };
-const TOUR_ORDER = ['top','dashboard','builder','result','savedRoutes','report','customers'];
+TOUR.driving = { name:'🚗 מסך נסיעה (התחל ניווט)', view:'result', open:'driving', steps:[
+  ['#drivingOverlay .driving-progress', 'איפה אני', 'עצירה מספר כמה מתוך כמה, כמה נמסרו, כמה לא, וכמה נשארו.'],
+  ['#drivingOverlay .driving-addr', 'הכתובת הנוכחית', 'הכתובת שנוסעים אליה עכשיו, בגדול, עם המספר שלה בסדר.'],
+  ['#drivingOverlay .qty-drive, #drivingOverlay .qty-multi', 'כמות', 'כמה להוריד כאן ומה (עלונים / חוברות…). בכמה משלוחים בבניין — תיבה לכל סוג.'],
+  ['#drivingOverlay .approx-badge', 'מיקום לא בטוח', 'לחיצה פותחת את המפה לתיקון הנקודה.'],
+  ['#drivingOverlay .driving-meta', 'מרחק', 'כמה ק"מ וזמן מהעצירה הקודמת.'],
+  ['#drivingOverlay .street-box', 'כמה ברחוב', 'כמה משלוחים יש ברחוב הזה ובאיזה מספרים — כדי לחלק את כולם ביחד.'],
+  ['#drivingOverlay .building-box', 'כמה בבניין', 'כל המשלוחים בבניין הזה: שם, טלפון וכמות לכל אחד.'],
+  ['#drivingOverlay .phone-big', 'טלפון', 'לחיצה מחייגת ללקוח.'],
+  ['#drivingOverlay .stop-notes', 'הערות', 'קומה, דירה ואיפה להשאיר.'],
+  ['#drivingOverlay .action-box', 'הערת פעולה', 'רושמים מה קרה כאן (למשל "להתקשר", "השארתי ליד הדלת") או סכום מיוחד. נשמר גם בדוח.'],
+  ['#startLiveNavBtn', 'נווט עם הכוונה קולית', 'ניווט בתוך האפליקציה עם קול, לכתובת הזו.'],
+  ['#drvWaze', 'פתח ב-Waze', 'פותח את Waze ישר לכתובת הזו, מהמקום שבו אתה נמצא.'],
+  ['#drvGNext', 'Google Maps — כמה עצירות', 'פותח בגוגל מפות את העצירות הבאות ברצף (עד 10).'],
+  ['#drvGOne', 'Google Maps — העצירה הזו', 'גוגל מפות מהכתובת הקודמת לכתובת הזו.'],
+  ['#markDeliveredBtn', '✓ נמסר', 'אחרי שמסרת — נרשם בדוח לתשלום (כל משלוח בבניין בנפרד), ועוברים לכתובת הבאה.'],
+  ['#markFailedBtn', '✗ לא נמסר', 'לא הצלחת למסור — לא נרשם לתשלום, ועוברים לבאה. בסוף היום מופיעה רשימה של מה שלא נמסר.'],
+  ['#skipStopBtn', 'דלג בינתיים', 'עוברים לכתובת הבאה בלי לסמן כלום. אפשר לחזור אליה אחר כך.'],
+  ['#drivingFixPin', 'תיקון מיקום', 'אם Waze/המפה מביאים למקום לא נכון — מתקנים את הנקודה על המפה. נשמר לפעם הבאה.'],
+  ['#drivingFromHere', 'התחל מכאן', 'אם אתה נמצא בכתובת הזו — המסלול ממשיך ממנה לפי הסדר.'],
+  ['#exitDriving', 'סגירה', 'יציאה ממסך הנסיעה וחזרה לרשימת העצירות.'],
+]};
+const TOUR_ORDER = ['top','dashboard','builder','result','driving','savedRoutes','report','customers'];
 let tourState = null;
 function tourVisible(el){
   if (!el) return false;
@@ -5482,7 +5516,7 @@ function openTourMenu(){
       <p class="hint">הסיור עובר על כל כפתור, מאיר אותו ומסביר מה הוא עושה. אפשר לעבור על הכל או לבחור דף אחד.</p>
       <button class="btn btn-primary btn-block" data-tour="all" style="margin-bottom:8px">▶ סיור מלא על כל האפליקציה</button>
       <div class="kind-pick">${TOUR_ORDER.map(k=> `<button class="btn btn-secondary" data-tour="${k}" type="button">${TOUR[k].name}</button>`).join('')}</div>
-      <p class="hint" style="margin:6px 0 0">💡 כדי לראות את ההסבר על הכפתורים של כל כתובת — פתח קודם מסלול (מסלולים שמורים ← פתח).</p>
+      <p class="hint" style="margin:6px 0 0">💡 כדי לראות את ההסבר על הכפתורים של כל כתובת ועל מסך הנסיעה — פתח קודם מסלול (מסלולים שמורים ← פתח).</p>
       <button class="btn btn-ghost btn-block" id="tourMenuClose" style="margin-top:8px">סגור</button>
     </div>`;
   document.body.appendChild(ov);
@@ -5496,7 +5530,11 @@ function startTour(sections){
   tourState = { steps, i: -1, dir: 1 };
   tourGo(1);
 }
+function tourCloseDriving(){
+  if (tourState && tourState.openedDriving){ const ov = document.getElementById('drivingOverlay'); if (ov) ov.remove(); tourState.openedDriving = false; }
+}
 function endTour(){
+  tourCloseDriving();
   tourState = null;
   ['tourShade','tourTip'].forEach(id=>{ const e = document.getElementById(id); if (e) e.remove(); });
   window.removeEventListener('resize', tourPlace); window.removeEventListener('scroll', tourPlace, true);
@@ -5510,6 +5548,9 @@ function tourGo(dir){
     if (i >= T.steps.length){ endTour(); toast('הסיור הסתיים ✓ — אפשר לפתוח אותו שוב מ-❓ סיור'); return; }
     const st = T.steps[i];
     if (st.view && state.view !== st.view){ try { switchView(st.view); } catch(e){} }
+    if (st.sec === 'driving'){
+      if (!document.getElementById('drivingOverlay') && state.stops.length){ try { openDrivingMode(); T.openedDriving = true; } catch(e){} }
+    } else tourCloseDriving();
     let el = document.querySelector(st.sel);
     // buttons inside a closed "details" (e.g. upload file) — open it
     if (el && !tourVisible(el)){ const d = el.closest('details'); if (d && !d.open){ d.open = true; } }

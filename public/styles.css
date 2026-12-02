@@ -646,3 +646,5 @@ input[type=date],input[type=time]{color-scheme:dark;}
 .join-list{display:flex;flex-direction:column;gap:4px;max-height:50vh;overflow:auto;margin:6px 0}
 .join-row{padding:6px 8px;border-radius:8px;border:1px solid var(--border);margin:0}
 .join-row.same{border-color:rgba(251,191,36,.6);background:rgba(251,191,36,.08)}
+.joined-line{margin:4px 0;padding:5px 8px;border-radius:8px;background:rgba(96,165,250,.12);border:1px dashed rgba(96,165,250,.5);font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.joined-line .btn{padding:3px 10px;min-width:auto;font-size:13px}

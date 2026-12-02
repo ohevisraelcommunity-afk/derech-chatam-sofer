@@ -3124,6 +3124,8 @@ function renderStopList(){
         ${s.approx || s.unsure ? `<button class="approx-badge" data-fix-idx="${idx}" type="button">⚠ מיקום לא בטוח — 📍 לחץ לתיקון</button>`
           : s.pinSuspect ? `<button class="approx-badge" data-fix-idx="${idx}" type="button">⚠ הסיכה רחוקה משאר הבניינים ברחוב — 📍 בדוק</button>` : ''}
         <div class="stop-meta">${metaBits.map(m=>`<span>${m}</span>`).join('')}</div>
+        ${(()=>{ const src = [...new Set((s.parts || []).map(p=> p.srcRaw || s.raw))]; return src.length > 1
+          ? `<div class="joined-line">🔗 מאוחד: <b>${src.map(r=> escapeHtml(displayAddr(r))).join(' + ')}</b> <button type="button" class="btn btn-ghost" data-split-idx="${idx}">✂ הפרד</button></div>` : ''; })()}
         ${isUndefinedStop(s) ? `<button class="approx-badge undef-badge" data-def-idx="${idx}" type="button">❓ לא מוגדר (עלונים / חוברות / כמות) — 🏷 לחץ להגדרה</button>` : ''}
         ${statusLine(s)}
         ${actionBox(s, idx)}
@@ -3162,6 +3164,11 @@ function renderStopList(){
     wrap.appendChild(item);
   });
 
+  wrap.querySelectorAll('[data-split-idx]').forEach(btn=>{
+    btn.addEventListener('click', async (e)=>{ e.stopPropagation(); const st = state.stops[parseInt(btn.dataset.splitIdx)];
+      if (!confirm(`להפריד את "${displayAddr(st.raw)}" בחזרה לכתובות נפרדות?`)) return;
+      const n = splitStopInRoute(st); if (n) await afterJoinChange(`הופרד ל-${n} כתובות ✓`); });
+  });
   wrap.querySelectorAll('[data-join-idx]').forEach(btn=>{
     btn.addEventListener('click', (e)=>{ e.stopPropagation(); openJoinStop(parseInt(btn.dataset.joinIdx)); });
   });
@@ -5424,6 +5431,7 @@ const TOUR = {
     ['#undefBar', 'כתובות לא מוגדרות', 'כתובות בלי סוג או כמות. מסמנים כדי לראות רק אותן, או "הגדר את כולן" בבת אחת.'],
     ['#tehAllBtn', 'תהילים + מתנה', 'מסמן את כל הכתובות כ"תהילים + מתנה" (מחיר אחר). ברירת המחדל היא עלונים בלבד.'],
     ['#stopList .zone-head', 'כותרת שכונה', '▲▼ מזיזים את כל השכונה מוקדם/מאוחר יותר, ו-🔃 הופך את סדר השכונה.'],
+    ['#stopList .joined-line', 'כתובות מאוחדות', 'כאן רואים אילו כתובות אוחדו לקוביה הזו. "✂ הפרד" מחזיר אותן לכתובות נפרדות.'],
     ['#stopList .stop-item .grip', 'גרירה', 'מחזיקים כאן וגוררים את הכתובת למעלה או למטה כדי לשנות את הסדר.'],
     ['#stopList .stop-item', 'כרטיס כתובת', 'מספר העצירה, הכתובת, מרחק מהקודמת, שעת הגעה, טלפונים והערות. בצד — <b>הכמות בגדול</b>.'],
     ['#stopList .stop-item .stop-num', 'מספר העצירה', 'המקום של הכתובת בסדר החלוקה.'],

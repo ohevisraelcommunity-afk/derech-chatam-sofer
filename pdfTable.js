@@ -373,12 +373,25 @@ function parseHeaderless(words) {
   }).filter((c) => c.text);
   const PHONE = /^0?[2-9]\d{7,8}$/;
   const isPhone = (t) => PHONE.test(String(t).replace(/[-\s]/g, ''));
-  // rows = lines that hold a phone number
+  // rows = lines that hold a phone number — or, for a row whose phone is
+  // missing, a line with many cells (name, city, street, number…)
   const rows = [];
   cells.filter((c) => isPhone(c.text)).sort((a, b) => a.page - b.page || a.yc - b.yc).forEach((c) => {
     if (!rows.some((r) => r.page === c.page && Math.abs(r.yc - c.yc) < 4)) rows.push({ page: c.page, yc: c.yc, cells: [] });
   });
   if (rows.length < 2) return null;
+  {
+    const lines = [];
+    cells.forEach((c) => { let l = lines.find((l) => l.page === c.page && Math.abs(l.yc - c.yc) < 4); if (!l) { l = { page: c.page, yc: c.yc, cs: [] }; lines.push(l); } l.cs.push(c); });
+    const minY = Math.min(...rows.map((r) => r.yc)), maxY = Math.max(...rows.map((r) => r.yc));
+    const gap = Math.max(...rows.slice(1).map((r, i) => r.yc - rows[i].yc).filter((g) => g > 0).concat([14]));
+    lines.forEach((l) => {
+      if (rows.some((r) => r.page === l.page && Math.abs(r.yc - l.yc) < 4)) return;
+      if (l.yc < minY - gap * 1.6 || l.yc > maxY + gap * 1.6) return;
+      if (l.cs.length >= 4 && l.cs.some((c) => HEBREW.test(c.text)) && l.cs.some((c) => /^\d{1,4}\s*[א-ת]?$/.test(c.text))) rows.push({ page: l.page, yc: l.yc, cells: [] });
+    });
+    rows.sort((a, b) => a.page - b.page || a.yc - b.yc);
+  }
   const labelCells = [];
   cells.forEach((c) => {
     const r = rows.find((r) => r.page === c.page && Math.abs(r.yc - c.yc) < 4);
@@ -435,10 +448,13 @@ function parseHeaderless(words) {
   const rest = seq.slice(k).filter((i) => !fieldOf[i] && kind[i] !== 'empty');
   if (!fieldOf.includes('qty')) { const q = rest.slice().reverse().find((i) => kind[i] === 'num'); if (q != null) fieldOf[q] = 'qty'; }
   const slots = ['floor', 'apt'];
+  let placeSet = false;
   rest.forEach((i) => {
     if (fieldOf[i]) return;
     if (kind[i] === 'stamp') fieldOf[i] = 'ignore';
     else if (kind[i] === 'yn') fieldOf[i] = 'elevator';
+    // a text column after the amount = the synagogue / place name
+    else if (kind[i] === 'heb' && !placeSet && fieldOf.indexOf('qty') >= 0 && Math.sign(i - fieldOf.indexOf('qty')) === d) { fieldOf[i] = 'place'; placeSet = true; }
     else fieldOf[i] = slots.shift() || 'extra';
   });
   const res = entriesFromRows(grid.map((g, n) => ({
@@ -484,7 +500,7 @@ function entriesFromRows(rows) {
     if (unit) notes.push(/^-?\d+(\.\d+)?$/.test(unit) ? 'קומה/דירה: ' + unit : unit);
     const floor = str(r.get('floor')), apt = str(r.get('apt'));
     if (floor) notes.push(/^-?\d+$/.test(floor) ? 'קומה ' + floor : floor);
-    if (apt) notes.push(/^\d+[א-ת]?$/.test(apt) ? 'דירה ' + apt : apt);
+    if (apt && apt !== '0') notes.push(/^\d+[א-ת]?$/.test(apt) ? 'דירה ' + apt : apt);
     const elev = str(r.get('elevator'));
     if (elev) notes.push(/^כן/.test(elev) ? 'יש מעלית' : /^לא/.test(elev) ? 'אין מעלית' : 'מעלית: ' + elev);
     const area = str(r.get('area')).replace(/["'׳״]/g, '').replace(/קרייה/g, 'קריה').replace(/\s+/g, ' ').trim() || null;

@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=41">
+<link rel="stylesheet" href="styles.css?v=42">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 </head>
 <body>
@@ -81,7 +81,7 @@
       <span class="brand-mark">
         <img src="/icons/logo.png" alt="" style="width:100%;height:100%;border-radius:50%;display:block">
       </span>
-      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 41</small></span>
+      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 42</small></span>
     </div>
     <nav id="mainNav">
       <button data-view="dashboard">בית</button>
@@ -315,6 +315,12 @@
               <div class="field" style="flex:1"><label class="field-label">כמות</label><input type="number" id="addStopQty" min="0" inputmode="numeric" placeholder="לא חובה"></div>
             </div>
             <button class="btn btn-primary btn-block" id="addStopBtn">+ הוסף למסלול</button>
+            <div style="border-top:1px dashed var(--border);margin-top:12px;padding-top:10px">
+              <button class="btn btn-secondary btn-block" id="addFileToRouteBtn" type="button">📂 הוסף כתובות מקובץ — בלי לשנות את הסדר שלי</button>
+              <p class="hint" style="margin:6px 0 0">כל כתובת חדשה נכנסת במקום הכי נוח בין העצירות הקיימות. הסדר שקבעת לא זז. כתובת שכבר יש במסלול (אותו בנין) מצטרפת לקוביה שלה — וכל משלוח נספר לתשלום בנפרד.</p>
+              <input type="file" id="addFileToRouteInput" accept=".txt,.csv,.pdf,.docx,.xlsx,.xls" style="display:none">
+              <div id="addFileProgress" class="hint" style="margin:6px 0 0"></div>
+            </div>
           </div>
 
           <div class="card" style="margin-top:14px" id="navSegmentsCard">
@@ -534,7 +540,7 @@
 
 
 
-<script src="app.js?v=41"></script>
+<script src="app.js?v=42"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });

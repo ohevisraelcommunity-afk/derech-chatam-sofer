@@ -3952,6 +3952,66 @@ async function addStopToRoute(){
   }
 }
 
+/* ---------- add a whole file to the OPEN route, keeping the driver's order ----------
+   New addresses are slotted in where they fit best (nothing else moves); an
+   address that is already in the route (same building) joins its box. */
+els('addFileToRouteBtn').addEventListener('click', ()=>{
+  if (!state.stops.length || !state.start || state.start.lat == null){ toast('אין מסלול פתוח — פתח קודם מסלול'); return; }
+  if (state.offline || navigator.onLine === false){ toast('צריך אינטרנט כדי למצוא את הכתובות החדשות'); return; }
+  openKindDialog({ title:'📂 איזה משלוח זה הקובץ?', hint:'הכתובות יתווספו למסלול הפתוח בלי לשנות את הסדר הקיים.', okText:'📂 בחר קובץ',
+    onSave: ({kind})=>{ state.importKind = kind; els('addFileToRouteInput').click(); } });
+});
+els('addFileToRouteInput').addEventListener('change', async (e)=>{
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  const btn = els('addFileToRouteBtn'), prog = els('addFileProgress');
+  const label = btn.textContent; btn.disabled = true;
+  const say = t=>{ prog.textContent = t; };
+  try {
+    say('קורא את הקובץ…');
+    const dataBase64 = await new Promise((res, rej)=>{ const r = new FileReader(); r.onload = ()=> res(r.result.split(',')[1] || ''); r.onerror = ()=> rej(new Error('קריאת הקובץ נכשלה')); r.readAsDataURL(file); });
+    const r = await api('/api/parse-addresses', {method:'POST', body:{filename:file.name, dataBase64}});
+    const addresses = r.addresses || [];
+    if (!addresses.length){ say(''); toast('לא נמצאו כתובות בקובץ'); return; }
+    const ik = state.importKind || 'regular', base = ik === 'tehilim' ? 'regular' : ik, unit = unitOfKind(base);
+    const city = (els('globalCityInput') && els('globalCityInput').value.trim()) || r.commonCity || '';
+    let added = 0, joined = 0, unsure = 0, failed = [];
+    for (let k = 0; k < addresses.length; k++){
+      const a = addresses[k];
+      say(`מוסיף ${k+1} מתוך ${addresses.length}: ${a.text}`);
+      const text = a.city && a.city !== city ? `${a.text}, ${a.city}` : a.text;
+      const parts = a.parts ? a.parts.map(pp=> ({ ...pp, kind: ik === 'tehilim' ? 'tehilim' : base, qtyLabel: unit })) : null;
+      const ns = { id:newId(), raw:text, name:null, area:null, notes:a.notes||null, qty:a.qty ?? null, qtyLabel:unit, kind:base, tehilim: ik === 'tehilim',
+        parts, zone:a.area||null, windowStart:null, windowEnd:null, deliveryStatus:'ממתין', geocodeStatus:'ok', candidates:[] };
+      // already in the route? → one box, each delivery paid separately
+      const ex = state.stops.find(s=> (!s.deliveryStatus || s.deliveryStatus === 'ממתין') && sameAddress({ raw: s.raw }, { raw: text }));
+      if (ex){
+        ns.lat = ex.lat; ns.lon = ex.lon; state.stops.push(ns);
+        if (joinStopsInRoute([ex.id, ns.id])){ joined++; continue; }
+        state.stops.pop();
+      }
+      let res = null;
+      try { res = await geocodeOne(text, city || null); } catch(err){ res = null; }
+      if (!res || !res.length){ failed.push(text); continue; }
+      ns.lat = parseFloat(res[0].lat); ns.lon = parseFloat(res[0].lon); ns.resolvedLabel = res[0].display_name;
+      if (res[0].precise === false){ ns.approx = true; ns.candidates = res; unsure++; }
+      if (!ns.zone && res[0].area) ns.zone = res[0].area;
+      const at = bestInsertIndex(ns);
+      state.stops.splice(at, 0, ns); added++;
+    }
+    say('מעדכן את המפה…');
+    state.routeIsManual = true; // the order stays the driver's
+    try { await recomputeRouteGeometry(); } catch(err){}
+    await persistTodayRoute(); await syncOpenSavedRoute(); rememberManualOrder(); renderResult();
+    say(`✓ נוספו ${added} כתובות חדשות${joined ? ` · ${joined} הצטרפו לכתובת שכבר במסלול` : ''}${unsure ? ` · ⚠ ${unsure} עם מיקום לא בטוח (לבדוק)` : ''}${failed.length ? ` · ✗ לא נמצאו: ${failed.join(', ')}` : ''}`);
+    toast(`הקובץ נוסף למסלול ✓ — הסדר שלך לא השתנה`);
+  } catch(err){
+    say(''); toast('לא הצלחתי להוסיף: ' + (err.message || 'שגיאה'));
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+});
+
 // If the open route came from "מסלולים שמורים", keep that saved copy in sync.
 async function syncOpenSavedRoute(){
   if (!state.currentSavedRouteId) return false;
@@ -5424,6 +5484,7 @@ const TOUR = {
     ['#autoReorderBtn', 'בטל את הסדר שלי', 'מופיע כשסידרת בעצמך. מוחק את הסדר הידני ומסדר מחדש אוטומטית לפי הכי מהיר.'],
     ['#startDrivingBtn', 'התחל ניווט', 'פותח את מסך הנסיעה לרכב — כתובת אחר כתובת, עם נמסר / לא נמסר וניווט ב-Waze.'],
     ['#endpointsCard', 'נקודת התחלה וחזור', 'שינוי מאיפה יוצאים ולאן חוזרים במסלול הפתוח. אם סידרת בעצמך — הסדר לא משתנה.'],
+    ['#addFileToRouteBtn', 'הוספת קובץ למסלול קיים', 'מעלים קובץ חדש והכתובות נכנסות למסלול הפתוח <b>בלי לשנות את הסדר שלך</b> — כל אחת במקום הכי נוח. כתובת שכבר יש במסלול מצטרפת לקוביה שלה, וכל משלוח נספר בנפרד.'],
     ['#addStopCard', 'הוספת כתובת למסלול', 'מוסיף כתובת חדשה למסלול הפתוח, במקום הכי נוח. בוחרים <b>סוג משלוח</b> וכמות, ואפשר הערה (קומה, טלפון…).'],
     ['#navSegmentsCard', 'ניווט ב-Google Maps', 'פותח את המסלול בגוגל מפות בחלקים של 10 עצירות.'],
     ['#hideDoneToggle', 'רק מה שנשאר', 'מסתיר את הכתובות שכבר סימנת — רואים רק מה שעוד צריך לחלק.'],

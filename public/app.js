@@ -330,7 +330,7 @@ function snapshotCurrent(){
     routePref: state.routePref, departureTime: state.departureTime,
     stops: state.stops, routeGeometry: state.routeGeometry, routeIsManual: state.routeIsManual,
     routeKind: state.routeKind || 'auto', routeName: state.routeName || null,
-    routePrice: state.routePrice ?? null, splitPairId: state.splitPairId || null,
+    routePrice: state.routePrice ?? null, splitPairId: state.splitPairId || null, routeSpecial: state.routeSpecial || 'auto',
   };
 }
 // A saved route is a template: store it without today's delivery statuses.
@@ -348,6 +348,7 @@ function applySnapshot(snap, redraw){
   state.routeKind = snap.routeKind || 'auto'; state.routeName = snap.routeName || null;
   state.routePrice = snap.routePrice ?? null;
   state.splitPairId = snap.splitPairId || null;
+  state.routeSpecial = snap.routeSpecial || 'auto';
   if (redraw) renderResult();
 }
 
@@ -1874,7 +1875,7 @@ function getDepartureDate(){
 ========================================================================= */
 function renderResult(){
   if (undoLastSig === null && !undoBusy){ const c = undoCapture(); undoLast = c.json; undoLastSig = c.sig; }
-  setTimeout(updateUndoBtn, 0);
+  setTimeout(()=>{ updateUndoBtn(); updateSpecialBtn(); }, 0);
   if (els('autoReorderBtn')) els('autoReorderBtn').style.display = state.routeIsManual ? '' : 'none';
   if (els('manualOrderHint')) els('manualOrderHint').style.display = state.routeIsManual ? '' : 'none';
   if (els('routeKindSelect')) els('routeKindSelect').value = state.routeKind || 'auto';
@@ -3032,22 +3033,27 @@ function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${
 // "📚 3 ספרים" — the exact amount to hand over at this stop (from the file)
 // "how many of each" — e.g. 20 עלונים × 35 כתובות = 700 → 35 bags of 20 to prepare.
 function qtySummaryHtml(list, withStatus){
-  // a stop with 2 deliveries (2 families / 2 synagogues) = 2 bags
-  list = list.flatMap(s=>{ const ps = (s.parts && s.parts.length > 1 && s.parts.every(p=> p.qty != null)) ? s.parts : null;
-    return ps ? ps.map(p=> ({ ...s, qty: p.qty, qtyLabel: p.qtyLabel || s.qtyLabel, parts: null })) : [s]; });
+  // a stop with 2 deliveries (2 families / 2 synagogues) = 2 bags — each with its own type
+  list = list.flatMap(s=>{ const ps = (s.parts && s.parts.length > 1) ? s.parts : null;
+    return ps ? ps.map(p=> ({ ...s, qty: p.qty ?? null, qtyLabel: p.qtyLabel || (p.kind ? partUnit(p.kind) : s.qtyLabel), kind: partKind(s, p), tehilim: false, parts: null })) : [s]; });
+  // the unit of each delivery: an old file's "כמות" on a leaflets address = עלונים
+  const unitOf = s=>{ const u = qtyUnit(s); if (u !== 'יחידות') return u;
+    const k = stopKind(s); return kindGroup(k) === 'leaflets' ? 'עלונים' : unitOfKind(k); };
+  list = list.map(s=> ({ ...s, _u: unitOf(s) }));
   // special week: "היכולות" (25% of each leaflets delivery) gets its own summary
-  if (specialToday()) list = list.concat(list.filter(s=> s.qty != null && isLeafletUnit(qtyUnit(s))).map(s=> ({ ...s, qty: specialExtraQty(s.qty), qtyLabel: EXTRA_SPECIAL.label })));
-  // booklets and leaflets in one route → a separate summary for each
-  const units = [...new Set(list.filter(s=> s.qty != null).map(s=> qtyUnit(s)))];
-  if (units.length > 1) return units.map(u=> qtySummaryOne(list.filter(s=> s.qty != null && qtyUnit(s) === u), withStatus, u)).join('<hr class="qty-sep">');
+  if (specialToday()) list = list.concat(list.filter(s=> s.qty != null && leafAmount(stopKind(s), s._u)).map(s=> ({ ...s, qty: specialExtraQty(s.qty), qtyLabel: EXTRA_SPECIAL.label, _u: EXTRA_SPECIAL.label, kind: 'x_hy' })));
+  // booklets and leaflets in one route → a separate summary for each (with the addresses that have no amount)
+  const units = [...new Set(list.map(s=> s._u))];
+  if (units.length > 1) return units.map(u=> qtySummaryOne(list.filter(s=> s._u === u), withStatus, u)).filter(Boolean).join('<hr class="qty-sep">');
   return qtySummaryOne(list, withStatus);
 }
 function qtySummaryOne(list, withStatus, unitTitle){
   const withQty = list.filter(s=> s.qty != null);
-  if (!withQty.length) return '';
+  const noQtyN = list.length - withQty.length;
+  if (!withQty.length) return noQtyN && unitTitle ? `<h2>${unitIcon(unitTitle)} ${escapeHtml(unitTitle)}</h2><div class="hint" style="margin:4px 0 0">${noQtyN} משלוחים בלי כמות — אפשר להגדיר כמות ב-🏷 של כל כתובת</div>` : '';
   const total = withQty.reduce((a,s)=> a + (+s.qty||0), 0);
   const left = withQty.filter(s=> s.deliveryStatus !== 'נמסר').reduce((a,s)=> a + (+s.qty||0), 0);
-  const label = qtyUnit(withQty[0]);
+  const label = withQty[0]._u || qtyUnit(withQty[0]);
   const icon = unitIcon(label);
   const groups = new Map();
   withQty.forEach(s=>{
@@ -3064,10 +3070,10 @@ function qtySummaryOne(list, withStatus, unitTitle){
     <div class="qty-totals">
       <div><div class="big">${total}</div><div class="lbl">סה"כ ${escapeHtml(label)}</div></div>
       ${withStatus ? `<div><div class="big" style="color:var(--amber)">${left}</div><div class="lbl">נשארו לחלק</div></div>` : ''}
-      <div><div class="big">${withQty.length}</div><div class="lbl">כתובות</div></div>
+      <div><div class="big">${withQty.length}</div><div class="lbl">משלוחים</div></div>
     </div>
     <table class="qty-table"><tbody>${rows}</tbody></table>
-    ${noQty ? `<div class="hint" style="margin:8px 0 0">${noQty} כתובות בלי כמות</div>` : ''}`;
+    ${noQty ? `<div class="hint" style="margin:8px 0 0">⚠ עוד ${noQty} משלוחים בלי כמות — לא נספרו כאן (אפשר להגדיר ב-🏷)</div>` : ''}`;
 }
 function qtyUnit(s){ return ((s && s.qtyLabel) || 'יחידות').replace(/[:]/g,'').replace(/^(מספר|מס['׳]?)\s*/, '').replace(/^כמות\s*/, '').trim() || 'יחידות'; }
 // "ספרים" = a books delivery; "מספר חוברות" is NOT (the word מספר contains ספר)
@@ -3092,18 +3098,27 @@ function partUnit(k){ return KIND_UNIT[k] || (customCat(k) ? customCat(k).label 
 const EXTRA_SPECIAL = { label: 'היכולות', pct: 0.25 };
 function isLeafletUnit(u){ return /עלונ/.test(String(u || '')); }
 function specialExtraQty(n){ return Math.ceil((+n || 0) * EXTRA_SPECIAL.pct); }
-function specialToday(){ try { return inSpecialWeek(ymd()); } catch(e){ return false; } }
+// on: the route's own switch (⭐ button) — or, on "auto", when today is in a special week
+function specialToday(){
+  if (state.routeSpecial === 'on') return true;
+  if (state.routeSpecial === 'off') return false;
+  try { return inSpecialWeek(ymd()); } catch(e){ return false; }
+}
+// is this delivery leaflets? (by its type — also old files whose amount is just "כמות")
+function leafAmount(kind, unit){ return kindGroup(kind || 'regular') === 'leaflets' && !isBookletsUnit(unit) && !isBooksUnit(unit) && !customCats().some(c=> c.label === unit); }
+function extraFor(s){
+  const ps = partsOf(s);
+  if (ps.length > 1) return ps.reduce((a,p)=> a + (p.qty != null && leafAmount(partKind(s, p), qtyUnit({ qtyLabel: p.qtyLabel || (p.kind ? '' : s.qtyLabel) })) ? specialExtraQty(p.qty) : 0), 0);
+  return s.qty != null && leafAmount(stopKind(s), qtyUnit(s)) ? specialExtraQty(s.qty) : 0;
+}
 function qtyByUnit(s){
   const q = qtyByUnitBase(s);
   if (!specialToday()) return q;
-  const leaf = q.find(x=> isLeafletUnit(x.unit) && typeof x.n === 'number' && x.n > 0);
-  if (!leaf) return q;
-  // several deliveries in the building → 25% of each one, added up
-  const ps = partsOf(s);
-  let n = specialExtraQty(leaf.n);
-  if (ps.length > 1){ const lp = ps.filter(p=> p.qty != null && isLeafletUnit(p.qtyLabel ? qtyUnit({ qtyLabel: p.qtyLabel }) : (partUnit(p.kind) || qtyUnit(s))));
-    if (lp.length) n = lp.reduce((a,p)=> a + specialExtraQty(p.qty), 0); }
-  return q.concat([{ unit: EXTRA_SPECIAL.label, n, extra: true }]);
+  const n = extraFor(s);
+  if (!n) return q;
+  // "כמות" from an old file → show it as עלונים, next to היכולות
+  return q.map(x=> x.unit === 'יחידות' && kindGroup(stopKind(s)) === 'leaflets' ? { ...x, unit: 'עלונים' } : x)
+    .concat([{ unit: EXTRA_SPECIAL.label, n, extra: true }]);
 }
 function qtyByUnitBase(s){
   const ps = partsOf(s);
@@ -3802,6 +3817,18 @@ function openSplitWeekDialog(){
 }
 els('splitWeekBtn').addEventListener('click', openSplitWeekDialog);
 els('undoBtn').addEventListener('click', doUndo);
+function updateSpecialBtn(){
+  const b = document.getElementById('specialToggleBtn'); if (!b) return;
+  const m = state.routeSpecial || 'auto', on = specialToday();
+  b.textContent = `⭐ היכולות: ${m === 'on' ? 'פועל' : m === 'off' ? 'כבוי' : 'אוטומטי'} (${on ? 'מוצג' : 'לא מוצג'})`;
+  b.classList.toggle('btn-primary', on); b.classList.toggle('btn-secondary', !on);
+}
+els('specialToggleBtn').addEventListener('click', async ()=>{
+  const order = ['auto','on','off']; const m = state.routeSpecial || 'auto';
+  state.routeSpecial = order[(order.indexOf(m) + 1) % 3];
+  renderResult(); await persistTodayRoute(); await syncOpenSavedRoute();
+  toast(state.routeSpecial === 'on' ? '⭐ היכולות מוצגות בכל משלוח עלונים (25%)' : state.routeSpecial === 'off' ? 'היכולות כבויות במסלול הזה' : 'אוטומטי — היכולות מוצגות רק בשבוע שסימנת כמיוחד');
+});
 document.addEventListener('keydown', e=>{ if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'ז') && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '')){ e.preventDefault(); doUndo(); } });
 /* ---------- "עד כאן הספקתי": what's left of Tuesday goes back to Thursday ----------
    Every address not marked "נמסר" moves into the Thursday route — each into
@@ -5705,6 +5732,7 @@ const TOUR = {
     ['#routeKindSelect', 'סוג משלוח לדוח', 'אוטומטי לפי הקובץ, או לקבוע שכל המסלול הוא עלונים / ספרים.'],
     ['#routePriceInput', 'מחיר לכתובת', 'מחיר מיוחד למסלול הזה בלבד. <b>ריק</b> = לפי המחירים שבדוח החודשי.'],
     ['.summary-figs', 'סיכום', 'כמה משלוחים, כמה ק"מ וכמה זמן נסיעה.'],
+    ['#specialToggleBtn', '⭐ היכולות', 'בשבוע מיוחד מוסיפים לכל משלוח עלונים היכולות — 25% מכמות העלונים (מעוגל למעלה). <b>אוטומטי</b> = רק כשהיום בתוך שבוע שסימנת כמיוחד בדוח · <b>פועל</b> = תמיד במסלול הזה · <b>כבוי</b>.'],
     ['#undoBtn', '↶ חזור', 'מבטל את הפעולה האחרונה במסלול — שינוי סדר, הוספה, מחיקה, איחוד, פיצול, "עד כאן הספקתי" ועוד. אפשר ללחוץ כמה פעמים כדי לחזור כמה צעדים. סימוני נמסר / לא נמסר לא מתבטלים. (גם Ctrl+Z במחשב)'],
     ['#recalcBtn', 'חשב מחדש', 'מחשב שוב. אם סידרת את הסדר בעצמך — <b>הסדר שלך נשמר</b> ומתעדכנים רק המפה והמרחקים.'],
     ['#saveRouteBtn', 'שמור מסלול', 'שומר את המסלול ב"מסלולים שמורים" כדי לפתוח אותו שוב בשבוע הבא.'],

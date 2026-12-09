@@ -246,9 +246,62 @@ async function persistKey(key, value, failMsg){
   }
 }
 async function persistCustomers(){ await persistKey('customers', state.customers, 'שמירת הלקוחות נכשלה'); }
-async function persistSavedRoutes(){ await persistKey('savedRoutes', state.savedRoutes, 'שמירת המסלול נכשלה'); }
+async function persistSavedRoutes(){ undoNote(); await persistKey('savedRoutes', state.savedRoutes, 'שמירת המסלול נכשלה'); }
 async function persistHistory(){ await persistKey('history', state.history); }
-async function persistTodayRoute(){ await persistKey('todayRoute', state.stops.length ? snapshotCurrent() : null); }
+async function persistTodayRoute(){ undoNote(); await persistKey('todayRoute', state.stops.length ? snapshotCurrent() : null); }
+
+/* ---------- ↶ חזור (undo) ----------
+   Every change to the route (order, adding, removing, joining, types,
+   splitting, moving to Thursday…) is remembered. "↶ חזור" brings back the
+   state before it. Marking נמסר / לא נמסר is NOT undone by it (that's the
+   report) — those marks stay as they are now. */
+const UNDO_MAX = 30;
+const STATUS_KEYS = ['deliveryStatus','statusAt','eta','actionNote','chargedPrice','called'];
+let undoStack = [], undoLast = null, undoLastSig = null, undoBusy = false, undoAt = 0;
+function undoCapture(){
+  const strip = st=>{ const o = { ...st }; STATUS_KEYS.forEach(k=> delete o[k]); delete o.legDist; delete o.legDur; return o; };
+  const data = { stops: (state.stops || []).map(strip), routeIsManual: !!state.routeIsManual, routeId: state.currentSavedRouteId || null,
+    savedRoutes: state.savedRoutes || [] };
+  const json = JSON.stringify(data);
+  return { json, sig: json };
+}
+function undoNote(){
+  if (undoBusy) return;
+  const cur = undoCapture();
+  if (undoLastSig === null){ undoLast = cur.json; undoLastSig = cur.sig; return; }
+  if (cur.sig === undoLastSig) return;
+  // several saves of one action (route + saved route) → one undo step
+  if (Date.now() - undoAt > 1200 || !undoStack.length){ undoStack.push(undoLast); if (undoStack.length > UNDO_MAX) undoStack.shift(); }
+  undoAt = Date.now();
+  undoLast = cur.json; undoLastSig = cur.sig;
+  updateUndoBtn();
+}
+function updateUndoBtn(){
+  const b = document.getElementById('undoBtn'); if (!b) return;
+  b.disabled = !undoStack.length;
+  b.textContent = undoStack.length ? `↶ חזור (${undoStack.length})` : '↶ חזור';
+}
+async function doUndo(){
+  if (!undoStack.length){ toast('אין מה להחזיר'); return; }
+  const prev = JSON.parse(undoStack.pop());
+  const now = new Map((state.stops || []).map(st=> [st.id, st]));
+  undoBusy = true;
+  try {
+    // the marks of today (נמסר…) stay as they are now
+    state.stops = prev.stops.map(st=>{ const c = now.get(st.id); const o = { ...st };
+      STATUS_KEYS.forEach(k=>{ o[k] = c ? c[k] ?? null : (k === 'deliveryStatus' ? 'ממתין' : null); }); return o; });
+    state.routeIsManual = prev.routeIsManual;
+    state.savedRoutes = prev.savedRoutes;
+    if (prev.routeId) state.currentSavedRouteId = prev.routeId;
+    try { if (state.stops.length && !state.offline && navigator.onLine !== false) await recomputeRouteGeometry(); } catch(e){}
+    await persistKey('todayRoute', state.stops.length ? snapshotCurrent() : null);
+    await persistSavedRoutes();
+    renderResult(); if (typeof renderSavedRoutes === 'function') renderSavedRoutes();
+  } finally {
+    const cur = undoCapture(); undoLast = cur.json; undoLastSig = cur.sig; undoAt = 0; undoBusy = false; updateUndoBtn();
+  }
+  toast('↶ הוחזר למה שהיה לפני ✓');
+}
 
 let syncing = false;
 async function syncPending(){
@@ -277,7 +330,7 @@ function snapshotCurrent(){
     routePref: state.routePref, departureTime: state.departureTime,
     stops: state.stops, routeGeometry: state.routeGeometry, routeIsManual: state.routeIsManual,
     routeKind: state.routeKind || 'auto', routeName: state.routeName || null,
-    routePrice: state.routePrice ?? null,
+    routePrice: state.routePrice ?? null, splitPairId: state.splitPairId || null,
   };
 }
 // A saved route is a template: store it without today's delivery statuses.
@@ -294,6 +347,7 @@ function applySnapshot(snap, redraw){
   state.routeIsManual = !!snap.routeIsManual;
   state.routeKind = snap.routeKind || 'auto'; state.routeName = snap.routeName || null;
   state.routePrice = snap.routePrice ?? null;
+  state.splitPairId = snap.splitPairId || null;
   if (redraw) renderResult();
 }
 
@@ -1819,6 +1873,8 @@ function getDepartureDate(){
    RESULT VIEW RENDERING
 ========================================================================= */
 function renderResult(){
+  if (undoLastSig === null && !undoBusy){ const c = undoCapture(); undoLast = c.json; undoLastSig = c.sig; }
+  setTimeout(updateUndoBtn, 0);
   if (els('autoReorderBtn')) els('autoReorderBtn').style.display = state.routeIsManual ? '' : 'none';
   if (els('manualOrderHint')) els('manualOrderHint').style.display = state.routeIsManual ? '' : 'none';
   if (els('routeKindSelect')) els('routeKindSelect').value = state.routeKind || 'auto';
@@ -2060,7 +2116,7 @@ function actionBox(s, idx, big){
 function isUndefinedStop(s){
   if (!s || s.kind || s.tehilim || state.routeKind === 'books') return false;
   if (partsOf(s).some(p=> p.kind || p.qtyLabel || p.qty != null)) return false;
-  return qtyByUnit(s).length === 0;
+  return qtyByUnitBase(s).length === 0;
 }
 function fillKindSelect(id, cur){
   const el = els(id); if (!el) return;
@@ -2979,6 +3035,8 @@ function qtySummaryHtml(list, withStatus){
   // a stop with 2 deliveries (2 families / 2 synagogues) = 2 bags
   list = list.flatMap(s=>{ const ps = (s.parts && s.parts.length > 1 && s.parts.every(p=> p.qty != null)) ? s.parts : null;
     return ps ? ps.map(p=> ({ ...s, qty: p.qty, qtyLabel: p.qtyLabel || s.qtyLabel, parts: null })) : [s]; });
+  // special week: "היכולות" (25% of each leaflets delivery) gets its own summary
+  if (specialToday()) list = list.concat(list.filter(s=> s.qty != null && isLeafletUnit(qtyUnit(s))).map(s=> ({ ...s, qty: specialExtraQty(s.qty), qtyLabel: EXTRA_SPECIAL.label })));
   // booklets and leaflets in one route → a separate summary for each
   const units = [...new Set(list.filter(s=> s.qty != null).map(s=> qtyUnit(s)))];
   if (units.length > 1) return units.map(u=> qtySummaryOne(list.filter(s=> s.qty != null && qtyUnit(s) === u), withStatus, u)).join('<hr class="qty-sep">');
@@ -3029,7 +3087,25 @@ function migrateQty(s){
 // quantities of a stop grouped by unit: [{unit, n}] — "17 חוברות" + "50 עלונים"
 const KIND_UNIT = { regular:'עלונים', tehilim:'עלונים', booklets:'חוברות', books:'ספרים' };
 function partUnit(k){ return KIND_UNIT[k] || (customCat(k) ? customCat(k).label : null); }
+/* Special week: every leaflets delivery also gets "היכולות" — 25% of the
+   leaflets amount (rounded up), shown next to it in the same box. */
+const EXTRA_SPECIAL = { label: 'היכולות', pct: 0.25 };
+function isLeafletUnit(u){ return /עלונ/.test(String(u || '')); }
+function specialExtraQty(n){ return Math.ceil((+n || 0) * EXTRA_SPECIAL.pct); }
+function specialToday(){ try { return inSpecialWeek(ymd()); } catch(e){ return false; } }
 function qtyByUnit(s){
+  const q = qtyByUnitBase(s);
+  if (!specialToday()) return q;
+  const leaf = q.find(x=> isLeafletUnit(x.unit) && typeof x.n === 'number' && x.n > 0);
+  if (!leaf) return q;
+  // several deliveries in the building → 25% of each one, added up
+  const ps = partsOf(s);
+  let n = specialExtraQty(leaf.n);
+  if (ps.length > 1){ const lp = ps.filter(p=> p.qty != null && isLeafletUnit(p.qtyLabel ? qtyUnit({ qtyLabel: p.qtyLabel }) : (partUnit(p.kind) || qtyUnit(s))));
+    if (lp.length) n = lp.reduce((a,p)=> a + specialExtraQty(p.qty), 0); }
+  return q.concat([{ unit: EXTRA_SPECIAL.label, n, extra: true }]);
+}
+function qtyByUnitBase(s){
   const ps = partsOf(s);
   if (ps.length > 1 && ps.some(p=> p.qtyLabel || p.kind)){
     // every delivery gets a box — one without a quantity still shows its type ("✓ עלונים")
@@ -3047,7 +3123,7 @@ function qtyByUnit(s){
   if (s.kind) return [{ unit: s.qtyLabel ? qtyUnit(s) : unitOfKind(stopKind(s)), n: '✓' }];
   return [];
 }
-function unitIcon(u){ return isBooksUnit(u) ? '📚' : isBookletsUnit(u) ? '📘' : '📦'; }
+function unitIcon(u){ return u === EXTRA_SPECIAL.label ? '⭐' : isBooksUnit(u) ? '📚' : isBookletsUnit(u) ? '📘' : '📦'; }
 function qtyBadge(s, big){
   const q = qtyByUnit(s);
   if (q.length > 1 && big) return `<div class="qty-multi">${q.map(x=> `<div class="qty-drive"><span class="n">${x.n}</span><span class="l">${unitIcon(x.unit)} ${escapeHtml(x.unit)}</span></div>`).join('')}</div>`;
@@ -3644,6 +3720,158 @@ function openDayOrderDialog(){
   ov.querySelector('#dayOrderDo').addEventListener('click', ()=>{ const [dt, fx] = sel.value.split('|'); close(); applyDayOrder(dt, fx === '1'); });
 }
 els('dayOrderBtn').addEventListener('click', ()=> openDayOrderDialog());
+/* ---------- Tuesday / Thursday split (Beit Shemesh) ----------
+   The leaflets arrive on Tuesday, the booklets only on Thursday. Leaflets in
+   buildings & streets with NO booklets can be delivered on Tuesday. Two lists
+   chosen with the driver: 37 deliveries (basic) or 63 (with what's on the way).
+   Makes TWO new saved routes from the open one — the original stays as is. */
+const SPLIT_BASIC = [
+  'הנביא עמוס 7א','יונה בן אמיתי 49','יונה בן אמיתי 22','אהבת שלום 3','יחזקאל הנביא 27','ירמיהו הנביא 42','נריה הנביא 17','חגי הנביא 4','חגי הנביא 6',
+  'רב עמרם 6','רב עמרם 16','רבי חנינא 6','רבי חנינא 24','רבי חנינא 25','אילפא 4','אילפא 14','רב ייבא סבא 14','רבי ברכיה 4','רב עולא 12',
+  'ריבל 45','ריבל 25','ריבל 3','מחזיקי הדת 1','האדמו"ר מבעלזא 9','האדמו"ר מבעלזא 11',
+  'נחל אוריה 12','נחל שורק 30','נחל לכיש 22','פאבל פרנקל 9','פאבל פרנקל 4',
+  'לב שמחה 6','אור החיים 2','קהילות יעקב 2','קהילות יעקב 12','סיני 28','מהרי"ל דיסקין 9' ];
+const SPLIT_MORE = [
+  'מרים הנביאה 10','הנביא עובדיה 1','עובדיה הנביא 5','יוכבד 2',
+  'אביי 19','אביי 32','ריש לקיש 32','רב חנן 2','רב חנן 12','שדרות האמוראים 19','שדרות האמוראים 28','רבינא 13',
+  'רבי יוחנן בן זכאי 29','הלל 10','הלל 19','רשב"ג 6','רבי יהושע 4','תכלת מרדכי 10','תכלת מרדכי 12','רבי אלעזר 7','רבי טרפון 8',
+  'חזון איש 24','שפת אמת 11','שפת אמת 15','אור שמח 34','רועי קליין 7' ];
+// the leaflet deliveries of a stop (booklets / books / other types stay for Thursday)
+function leafletOnlyCopy(st){
+  const isLeaf = k=> !k || kindGroup(k) === 'leaflets';
+  if (st.parts && st.parts.length > 1){
+    const lp = st.parts.filter(p=> isLeaf(p.kind) && !/🏛/.test(p.notes || ''));
+    if (!lp.length) return null;
+    if (lp.length === st.parts.length) return JSON.parse(JSON.stringify(st));
+    return null; // a building with booklets too → all of it on Thursday (one stop)
+  }
+  if (!isLeaf(st.kind) || /🏛/.test(st.notes || '')) return null;
+  return JSON.parse(JSON.stringify(st));
+}
+function splitPlan(list){
+  const tue = [], thu = [], found = new Set();
+  state.stops.forEach(st=>{
+    const hit = list.find(a=> refSame(a, st.raw || ''));
+    const c = hit ? leafletOnlyCopy(st) : null;
+    if (c){ tue.push(c); found.add(hit); } else thu.push(JSON.parse(JSON.stringify(st)));
+  });
+  return { tue, thu, missing: list.filter(a=> !found.has(a)) };
+}
+function openSplitWeekDialog(){
+  if (!state.stops.length){ toast('פתח קודם את מסלול בית שמש'); return; }
+  const plans = { basic: splitPlan(SPLIT_BASIC), more: splitPlan(SPLIT_BASIC.concat(SPLIT_MORE)) };
+  const cnt = sts=> sts.reduce((a,s)=> a + deliveryCount(s), 0);
+  const old = document.getElementById('splitOverlay'); if (old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'splitOverlay';
+  ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:330;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;';
+  const opt = (k, title, sub)=>{ const P = plans[k];
+    return `<label class="check-row join-row" style="align-items:flex-start"><input type="radio" name="splitPick" value="${k}" ${k==='basic'?'checked':''}>
+      <span><b>${title}</b> — שלישי: <b>${cnt(P.tue)}</b> משלוחים · חמישי: <b>${cnt(P.thu)}</b><br><small class="hint" style="margin:0">${sub}${P.missing.length ? ` · ⚠ לא נמצאו במסלול: ${P.missing.map(escapeHtml).join(', ')}` : ''}</small></span></label>`; };
+  ov.innerHTML = `<div class="card move-dialog" style="max-height:92vh;overflow:auto">
+      <h2>✂ פיצול לשלישי ולחמישי</h2>
+      <p class="hint">ביום שלישי — רק עלונים, ברחובות שאין בהם חוברות. כל השאר (חוברות + עלונים בבנינים עם חוברות) — ביום חמישי. נוצרים <b>שני מסלולים שמורים חדשים</b>, באותו סדר כמו עכשיו. המסלול הנוכחי לא משתנה.</p>
+      ${opt('basic', 'בסיסי', 'הנביאים, רמה ד\' הקטנים, ריב"ל ובעלזא, הנחלים, פאבל פרנקל, הקריה')}
+      ${opt('more', 'מורחב — עם מה שעל הדרך', 'כולל גם: מרים/עובדיה/יוכבד, אביי/ריש לקיש/רב חנן/רבינא, הלל/רשב"ג/תכלת מרדכי/אלעזר/טרפון, חזון איש/שפת אמת/אור שמח, רועי קליין 7')}
+      <div class="row" style="gap:8px;margin-top:10px">
+        <button class="btn btn-primary" id="splitDo" style="flex:2">✂ צור את שני המסלולים</button>
+        <button class="btn btn-ghost" id="splitCancel" style="flex:1">ביטול</button>
+      </div></div>`;
+  document.body.appendChild(ov);
+  const close = ()=> ov.remove();
+  ov.addEventListener('click', e=>{ if (e.target === ov) close(); });
+  ov.querySelector('#splitCancel').addEventListener('click', close);
+  ov.querySelector('#splitDo').addEventListener('click', async ()=>{
+    const k = ov.querySelector('input[name="splitPick"]:checked').value, P = plans[k];
+    if (!P.tue.length){ toast('לא נמצאו כתובות של יום שלישי במסלול הזה'); return; }
+    close();
+    const base = currentRouteName().replace(/\s*—\s*(שלישי|חמישי).*$/, '');
+    const mk = (stops, label)=>{ const snap = templateSnapshot(); snap.stops = stops.map(s=> ({ ...s, deliveryStatus:'ממתין', statusAt:null, eta:null, actionNote:null, chargedPrice:null, called:null }));
+      snap.routeIsManual = true; snap.routeGeometry = null; snap.routeName = `${base} — ${label}`;
+      const r = { id: newId(), name: snap.routeName, createdAt: Date.now(), snapshot: snap }; state.savedRoutes.push(r); return r; };
+    const rTue = mk(P.tue, `שלישי · עלונים (${cnt(P.tue)})`);
+    const rThu = mk(P.thu, `חמישי (${cnt(P.thu)})`);
+    rTue.snapshot.splitPairId = rThu.id; rThu.snapshot.splitPairId = rTue.id;
+    await persistSavedRoutes(); renderSavedRoutes();
+    if (confirm(`נוצרו 2 מסלולים שמורים:\n• ${rTue.name}\n• ${base} — חמישי (${cnt(P.thu)})\n\nלפתוח עכשיו את מסלול יום שלישי?`)){
+      applySnapshot(rTue.snapshot, false); state.currentSavedRouteId = rTue.id;
+      try { if (!state.offline && navigator.onLine !== false) await recomputeRouteGeometry(); } catch(e){}
+      await persistTodayRoute(); renderResult(); switchView('result');
+    }
+    toast('המסלולים של שלישי וחמישי נשמרו ב"מסלולים שמורים" ✓');
+  });
+}
+els('splitWeekBtn').addEventListener('click', openSplitWeekDialog);
+els('undoBtn').addEventListener('click', doUndo);
+document.addEventListener('keydown', e=>{ if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'ז') && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '')){ e.preventDefault(); doUndo(); } });
+/* ---------- "עד כאן הספקתי": what's left of Tuesday goes back to Thursday ----------
+   Every address not marked "נמסר" moves into the Thursday route — each into
+   its best place there (or into the box of the same building) — and leaves
+   today's route. What was delivered stays (it's in the report). */
+function openFinishHereDialog(){
+  const left = state.stops.filter(s=> s.deliveryStatus !== 'נמסר');
+  if (!left.length){ toast('הכל נמסר — אין מה להעביר 🎉'); return; }
+  const others = state.savedRoutes.filter(r=> r.id !== state.currentSavedRouteId);
+  if (!others.length){ toast('אין מסלול שמור אחר להעביר אליו (למשל מסלול יום חמישי)'); return; }
+  const pair = state.splitPairId && others.find(r=> r.id === state.splitPairId);
+  const guess = pair || others.find(r=> /חמישי/.test(r.name)) || others[0];
+  const n = left.reduce((a,s)=> a + deliveryCount(s), 0);
+  const old = document.getElementById('finishOverlay'); if (old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'finishOverlay';
+  ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:420;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;';
+  ov.innerHTML = `<div class="card move-dialog" style="max-height:92vh;overflow:auto">
+      <h2>🏁 עד כאן הספקתי</h2>
+      <p class="hint">${state.stops.length - left.length} נמסרו ונשארים כאן (וגם בדוח). <b>${left.length} כתובות (${n} משלוחים)</b> שלא סומנו "נמסר" יעברו למסלול שתבחר — כל אחת במקום הכי נוח שם, וכתובת שכבר יש שם (אותו בנין) תצטרף לקוביה שלה.</p>
+      <label class="move-label">להעביר אל:<select id="finishTo">${others.map(r=> `<option value="${r.id}" ${r === guess ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}</select></label>
+      <details style="margin-top:6px"><summary class="hint" style="cursor:pointer">מה יעבור (${left.length})</summary><div class="hint" style="margin:4px 0 0">${left.map(s=> escapeHtml(displayAddr(s.raw))).join(' · ')}</div></details>
+      <div class="row" style="gap:8px;margin-top:10px">
+        <button class="btn btn-primary" id="finishDo" style="flex:2">🏁 העבר את מה שנשאר</button>
+        <button class="btn btn-ghost" id="finishCancel" style="flex:1">ביטול</button>
+      </div></div>`;
+  document.body.appendChild(ov);
+  const close = ()=> ov.remove();
+  ov.addEventListener('click', e=>{ if (e.target === ov) close(); });
+  ov.querySelector('#finishCancel').addEventListener('click', close);
+  ov.querySelector('#finishDo').addEventListener('click', async ()=>{
+    const target = state.savedRoutes.find(r=> r.id === ov.querySelector('#finishTo').value); if (!target) return;
+    close();
+    const moved = moveStopsToSavedRoute(left, target);
+    const ids = new Set(left.map(s=> s.id));
+    state.stops = state.stops.filter(s=> !ids.has(s.id));
+    if (document.getElementById('drivingOverlay')){ document.getElementById('drivingOverlay').remove(); try { stopLiveNav(); } catch(e){} }
+    try { if (state.stops.length && !state.offline && navigator.onLine !== false) await recomputeRouteGeometry(); } catch(e){}
+    await persistSavedRoutes(); await persistTodayRoute(); await syncOpenSavedRoute(); renderResult();
+    toast(`${moved.added + moved.joined} כתובות הועברו ל"${target.name}" ✓${moved.joined ? ` (${moved.joined} הצטרפו לבנין שכבר שם)` : ''}`);
+  });
+}
+// put stops (of the open route) into a saved route: same building → its box, otherwise the best spot
+function moveStopsToSavedRoute(stops, target){
+  const snap = target.snapshot = target.snapshot || {};
+  const saved = { stops: state.stops, start: state.start, end: state.end, same: state.endSameAsStart };
+  let added = 0, joined = 0;
+  try {
+    state.stops = snap.stops = snap.stops || [];
+    if (snap.start && snap.start.lat != null){ state.start = snap.start; state.end = snap.end; state.endSameAsStart = snap.endSameAsStart; }
+    stops.forEach(src=>{
+      const st = JSON.parse(JSON.stringify(src));
+      Object.assign(st, { deliveryStatus:'ממתין', statusAt:null, eta:null, actionNote: src.deliveryStatus === 'לא נמסר' ? src.actionNote || null : null, chargedPrice:null, called:null });
+      const ex = state.stops.find(x=> x.id !== st.id && sameAddress({ raw: x.raw }, { raw: st.raw }));
+      if (ex){ st.id = newId(); state.stops.push(st); if (joinStopsInRoute([ex.id, st.id])){ joined++; return; } state.stops.pop(); }
+      if (state.stops.some(x=> x.id === st.id)) st.id = newId();
+      if (st.lat != null && state.start && state.start.lat != null) state.stops.splice(bestInsertIndex(st), 0, st); else state.stops.push(st);
+      added++;
+    });
+    snap.stops = state.stops; snap.routeIsManual = true; snap.routeGeometry = null;
+    const tot = snap.stops.reduce((a,s)=> a + deliveryCount(s), 0);
+    if (/\(\d+\)\s*$/.test(target.name)) target.name = target.name.replace(/\(\d+\)\s*$/, `(${tot})`);
+  } finally {
+    state.stops = saved.stops; state.start = saved.start; state.end = saved.end; state.endSameAsStart = saved.same;
+  }
+  return { added, joined };
+}
+els('finishHereBtn').addEventListener('click', openFinishHereDialog);
+document.addEventListener('click', e=>{ const b = e.target && e.target.closest && e.target.closest('#drivingFinishHere'); if (b) openFinishHereDialog(); });
+
+
 
 els('fromHereGpsBtn').addEventListener('click', ()=>{
   if (!('geolocation' in navigator)){ toast('אין מיקום במכשיר הזה'); return; }
@@ -4367,6 +4595,7 @@ function renderDrivingScreen(){
       <button class="btn btn-ghost btn-block" id="skipStopBtn">דלג בינתיים (בלי לסמן)</button>
       <button class="btn btn-secondary btn-block" id="drivingFixPin" type="button">📍 המיקום לא נכון? תקן על המפה</button>
       <button class="btn btn-secondary btn-block" id="drivingFromHere" type="button">🧭 התחל מכאן — ממשיכים לפי הסדר</button>
+      <button class="btn btn-ghost btn-block" id="drivingFinishHere" type="button">🏁 עד כאן הספקתי — השאר ליום חמישי</button>
     </div>`;
   document.body.appendChild(overlay);
   overlay.querySelector('#exitDriving').addEventListener('click', ()=>{ stopLiveNav(); overlay.remove(); });
@@ -4859,6 +5088,7 @@ function renderSavedRoutes(){
       const r = state.savedRoutes.find(x=>x.id===btn.dataset.openroute);
       applySnapshot(r.snapshot, false);
       state.currentSavedRouteId = r.id;
+      undoStack = []; undoLastSig = null; // a different route — its own undo history
       state.mapMode = 'full';
       document.querySelectorAll('#mapTabs [data-mapmode]').forEach(b=>b.classList.toggle('active', b.dataset.mapmode==='full'));
       if (!state.offline && navigator.onLine !== false) await recomputeRouteGeometry();
@@ -5475,11 +5705,14 @@ const TOUR = {
     ['#routeKindSelect', 'סוג משלוח לדוח', 'אוטומטי לפי הקובץ, או לקבוע שכל המסלול הוא עלונים / ספרים.'],
     ['#routePriceInput', 'מחיר לכתובת', 'מחיר מיוחד למסלול הזה בלבד. <b>ריק</b> = לפי המחירים שבדוח החודשי.'],
     ['.summary-figs', 'סיכום', 'כמה משלוחים, כמה ק"מ וכמה זמן נסיעה.'],
+    ['#undoBtn', '↶ חזור', 'מבטל את הפעולה האחרונה במסלול — שינוי סדר, הוספה, מחיקה, איחוד, פיצול, "עד כאן הספקתי" ועוד. אפשר ללחוץ כמה פעמים כדי לחזור כמה צעדים. סימוני נמסר / לא נמסר לא מתבטלים. (גם Ctrl+Z במחשב)'],
     ['#recalcBtn', 'חשב מחדש', 'מחשב שוב. אם סידרת את הסדר בעצמך — <b>הסדר שלך נשמר</b> ומתעדכנים רק המפה והמרחקים.'],
     ['#saveRouteBtn', 'שמור מסלול', 'שומר את המסלול ב"מסלולים שמורים" כדי לפתוח אותו שוב בשבוע הבא.'],
     ['#exportExcelBtn', 'ייצוא לאקסל', 'מוריד את רשימת העצירות לקובץ אקסל.'],
     ['#fromHereGpsBtn', 'התחל מהכתובת הכי קרובה', 'לפי ה-GPS מוצא את הכתובת הכי קרובה אליך ומתחיל ממנה — <b>בלי לשנות את הסדר</b>, רק ממשיך ממנה.'],
     ['#reverseRangeBtn', 'הפוך סדר של קטע', 'בוחרים מעצירה עד עצירה והקטע מתהפך — למשל להתחיל מהקצה הרחוק של אזור ולסיים ליד היציאה.'],
+    ['#finishHereBtn', 'עד כאן הספקתי', 'בסוף יום שלישי: כל מה שלא סימנת "נמסר" עובר למסלול של יום חמישי (כל כתובת למקום הכי נוח שם), ונמחק מהמסלול של היום.'],
+    ['#splitWeekBtn', 'פיצול שלישי / חמישי', 'יוצר משני המסלול שני מסלולים שמורים: <b>שלישי</b> — רק עלונים ברחובות בלי חוברות (37 או 63 משלוחים), ו<b>חמישי</b> — כל השאר. המסלול הנוכחי נשאר כמו שהוא.'],
     ['#dayOrderBtn', 'סדר לפי יום שחילקתי', 'מסדר את המסלול באותו סדר שבו חילקת ביום מסוים (לפי השעות בדוח החודשי).'],
     ['#autoReorderBtn', 'בטל את הסדר שלי', 'מופיע כשסידרת בעצמך. מוחק את הסדר הידני ומסדר מחדש אוטומטית לפי הכי מהיר.'],
     ['#startDrivingBtn', 'התחל ניווט', 'פותח את מסך הנסיעה לרכב — כתובת אחר כתובת, עם נמסר / לא נמסר וניווט ב-Waze.'],
@@ -5566,6 +5799,7 @@ TOUR.driving = { name:'🚗 מסך נסיעה (התחל ניווט)', view:'resu
   ['#markFailedBtn', '✗ לא נמסר', 'לא הצלחת למסור — לא נרשם לתשלום, ועוברים לבאה. בסוף היום מופיעה רשימה של מה שלא נמסר.'],
   ['#skipStopBtn', 'דלג בינתיים', 'עוברים לכתובת הבאה בלי לסמן כלום. אפשר לחזור אליה אחר כך.'],
   ['#drivingFixPin', 'תיקון מיקום', 'אם Waze/המפה מביאים למקום לא נכון — מתקנים את הנקודה על המפה. נשמר לפעם הבאה.'],
+  ['#drivingFinishHere', 'עד כאן הספקתי', 'כל מה שלא נמסר עובר למסלול של יום חמישי.'],
   ['#drivingFromHere', 'התחל מכאן', 'אם אתה נמצא בכתובת הזו — המסלול ממשיך ממנה לפי הסדר.'],
   ['#exitDriving', 'סגירה', 'יציאה ממסך הנסיעה וחזרה לרשימת העצירות.'],
 ]};

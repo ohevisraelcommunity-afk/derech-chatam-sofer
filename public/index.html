@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=48">
+<link rel="stylesheet" href="styles.css?v=49">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 </head>
 <body>
@@ -81,7 +81,7 @@
       <span class="brand-mark">
         <img src="/icons/logo.png" alt="" style="width:100%;height:100%;border-radius:50%;display:block">
       </span>
-      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 48</small></span>
+      <span class="brand-text">דרך חתם סופר <small class="app-ver">גרסה 49</small></span>
     </div>
     <nav id="mainNav">
       <button data-view="dashboard">בית</button>
@@ -455,6 +455,20 @@
         </div>
       </div>
 
+      <div class="card no-print" id="extrasCard">
+        <h2>💰 תוספות והחזרים</h2>
+        <p class="hint">הוצאות שמגיע עליהן החזר (קניית שקיות, חניה…) או תוספת תשלום. נכנס לסה"כ של החודש.</p>
+        <div class="row" style="align-items:flex-end">
+          <div class="field" style="max-width:160px"><label class="field-label">תאריך</label><input type="date" id="extraDate"></div>
+          <div class="field"><label class="field-label">מה זה</label><input type="text" id="extraDesc" placeholder="למשל: קניית שקיות"></div>
+          <div class="field" style="max-width:160px;min-width:130px"><label class="field-label">סוג</label>
+            <select id="extraType"><option value="refund">🧾 החזר הוצאה</option><option value="bonus">➕ תוספת תשלום</option></select></div>
+          <div class="field" style="max-width:120px;min-width:100px"><label class="field-label">סכום (₪)</label><input type="number" id="extraAmount" min="0" step="0.5" inputmode="decimal"></div>
+          <div class="field" style="flex:none;min-width:auto"><button class="btn btn-secondary" id="addExtraBtn" type="button">הוסף</button></div>
+        </div>
+        <div id="extrasList" style="margin-top:10px;overflow-x:auto"></div>
+      </div>
+
       <div class="card no-print">
         <h2 id="manualAddCard">➕ הוספה ידנית לדוח</h2>
         <p class="hint">למשלוחים שלא סומנו באפליקציה.</p>
@@ -544,7 +558,7 @@
 
 
 
-<script src="app.js?v=48"></script>
+<script src="app.js?v=49"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });

@@ -2394,6 +2394,8 @@ function normalizeSettings(v){
     stopTrash: Array.isArray(s.stopTrash) ? s.stopTrash : [],
     // extra delivery types the driver adds himself: [{id, label, price}]
     categories: Array.isArray(s.categories) ? s.categories.filter(c=> c && c.id && c.label) : [],
+    // extra payments / refunds of the month: [{id, date, desc, amount, type:'refund'|'bonus'}]
+    extras: Array.isArray(s.extras) ? s.extras.filter(x=> x && x.id && x.date) : [],
   };
 }
 function ymd(d){ d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
@@ -2572,7 +2574,10 @@ function renderReport(){
   const secB = reportSection('📚 משלוחי ספרים', books, BOOKS_COLS);
   const secK = reportSection('📘 משלוחי חוברות', booklets, BOOKLETS_COLS);
   const secX = reportSection('🏷 קטגוריות נוספות', customs, CUSTOM_COLS);
-  const grand = secR.tot.sum + secB.tot.sum + secK.tot.sum + secX.tot.sum;
+  const extras = (state.settings.extras || []).filter(x=> (x.date || '').slice(0,7) === month).sort((a,b)=> a.date.localeCompare(b.date));
+  const extrasSum = extras.reduce((a,x)=> a + (+x.amount || 0), 0);
+  const grand = secR.tot.sum + secB.tot.sum + secK.tot.sum + secX.tot.sum + extrasSum;
+  renderExtras(extras, extrasSum);
 
   els('reportTotals').innerHTML = `
     <div class="stat-box"><div class="num">${all.length}</div><div class="lbl">כתובות שנמסרו</div></div>
@@ -2581,6 +2586,7 @@ function renderReport(){
     ${secK.tot.n ? `<div class="stat-box"><div class="num">₪${secK.tot.sum.toLocaleString('he-IL')}</div><div class="lbl">חוברות (${secK.tot.n})</div></div>` : ''}
     ${secX.cols.map(c=> { const es = customs.filter(e=> e.kind === c.key), sum = es.reduce((a,e)=> a + entryPrice(e), 0);
       return `<div class="stat-box"><div class="num">₪${sum.toLocaleString('he-IL')}</div><div class="lbl">${escapeHtml(customCat(c.key).label)} (${es.length})</div></div>`; }).join('')}
+    ${extras.length ? `<div class="stat-box"><div class="num">₪${extrasSum.toLocaleString('he-IL')}</div><div class="lbl">💰 תוספות והחזרים (${extras.length})</div></div>` : ''}
     <div class="stat-box"><div class="num">₪${grand.toLocaleString('he-IL')}</div><div class="lbl">סה"כ לחודש</div></div>`;
   const show = els('reportShow') ? els('reportShow').value : 'all';
   els('reportTable').innerHTML = (show === 'all' || show === 'regular' ? sectionHtml(secR) : '') + (show === 'all' || show === 'books' ? sectionHtml(secB) : '')
@@ -2655,7 +2661,7 @@ function renderReport(){
     renderReport(); toast('נוסף עוד משלוח לאותה כתובת ✓ — אפשר לערוך אותו ב-✏️');
   }));
   renderLogTrash();
-  state.lastReport = { month, secR, secB, secK, grand };
+  state.lastReport = { month, secR, secB, secK, secX, grand, extras, extrasSum };
 }
 
 /* ---------- recycle bins: nothing deleted is lost ---------- */
@@ -2911,6 +2917,35 @@ function openStopAction(idx){
 
 function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${dd}/${m}/${y}`; }
 
+/* ---------- 💰 extra payments & refunds (bags bought, parking…) ---------- */
+function renderExtras(list, sum){
+  const box = els('extrasList'); if (!box) return;
+  if (els('extraDate') && !els('extraDate').value) els('extraDate').value = ymd();
+  box.innerHTML = list.length ? `<table class="report-table"><thead><tr><th>תאריך</th><th>תיאור</th><th>סוג</th><th>סכום</th><th></th></tr></thead><tbody>
+      ${list.map(x=> `<tr><td>${fmtDay(x.date)}</td><td>${escapeHtml(x.desc || '')}</td><td>${x.type === 'refund' ? '🧾 החזר הוצאה' : '➕ תוספת תשלום'}</td><td><b>₪${(+x.amount||0).toLocaleString('he-IL')}</b></td>
+        <td><button class="icon-btn" data-delextra="${x.id}" title="מחק" type="button">✕</button></td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="3">סה"כ החודש</td><td><b>₪${sum.toLocaleString('he-IL')}</b></td><td></td></tr></tfoot></table>`
+    : '<p class="hint" style="margin:0">אין תוספות או החזרים בחודש הזה.</p>';
+  box.querySelectorAll('[data-delextra]').forEach(b=> b.addEventListener('click', ()=>{
+    const x = (state.settings.extras || []).find(e=> e.id === b.dataset.delextra); if (!x) return;
+    if (!confirm(`למחוק "${x.desc || 'תוספת'}" ₪${x.amount}?`)) return;
+    state.settings.extras = state.settings.extras.filter(e=> e !== x);
+    persistKey('settings', state.settings); renderReport(); toast('נמחק');
+  }));
+}
+document.addEventListener('click', e=>{
+  const b = e.target && e.target.closest && e.target.closest('#addExtraBtn'); if (!b) return;
+  const date = els('extraDate').value || ymd(), desc = els('extraDesc').value.trim(), amount = parseFloat(els('extraAmount').value);
+  if (!desc){ toast('כתוב מה זה (למשל: קניית שקיות)'); return; }
+  if (isNaN(amount) || amount <= 0){ toast('כתוב סכום'); return; }
+  state.settings.extras = state.settings.extras || [];
+  state.settings.extras.push({ id: newId(), date, desc, amount: Math.round(amount * 100) / 100, type: els('extraType').value || 'refund' });
+  persistKey('settings', state.settings);
+  els('extraDesc').value = ''; els('extraAmount').value = '';
+  if (els('reportMonth').value !== date.slice(0,7)) els('reportMonth').value = date.slice(0,7);
+  renderReport(); toast(`נוסף: ${desc} ₪${amount} ✓`);
+});
+
 (function wireReport(){
   if (!els('view-report')) return;
   els('reportMonth').addEventListener('change', renderReport);
@@ -2972,7 +3007,8 @@ function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${
   const pdfSection = (secs, fname)=>{
     const r = state.lastReport;
     secs = secs.filter(x=> x && x.entries.length);
-    if (!r || !secs.length){ toast('אין נתונים לדוח'); return; }
+    const withExtras = fname === 'דוח-נסיעות' && r && r.extras && r.extras.length;
+    if (!r || (!secs.length && !withExtras)){ toast('אין נתונים לדוח'); return; }
     const user = (state.currentUser && state.currentUser.name) || '';
     const [yy, mm] = r.month.split('-');
     const body = secs.map(sec=> `
@@ -2985,7 +3021,11 @@ function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${
       <h3>פירוט משלוחים</h3>
       <table class="det"><thead><tr><th>#</th><th>תאריך</th><th>כתובת</th><th>סוג / אריזה</th><th>סכום</th><th>הערת פעולה</th></tr></thead>
       <tbody>${sec.entries.map((e,i)=>`<tr><td>${i+1}</td><td>${fmtDay(e.date)} ${e.time||''}</td><td>${escapeHtml(e.address)}</td><td>${kindText(e)}</td><td>₪${entryPrice(e)}</td><td>${escapeHtml(e.note||'')}</td></tr>`).join('')}</tbody></table>`).join('<div class="pb"></div>');
-    const grand = secs.reduce((a,x)=> a + x.tot.sum, 0);
+    const exHtml = withExtras ? `<h2>תוספות והחזרים</h2>
+      <table class="det"><thead><tr><th>#</th><th>תאריך</th><th>תיאור</th><th>סוג</th><th>סכום</th></tr></thead>
+      <tbody>${r.extras.map((x,i)=>`<tr><td>${i+1}</td><td>${fmtDay(x.date)}</td><td>${escapeHtml(x.desc||'')}</td><td>${x.type === 'refund' ? 'החזר הוצאה' : 'תוספת תשלום'}</td><td>₪${(+x.amount||0).toLocaleString('he-IL')}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="4">סה"כ תוספות והחזרים</td><td>₪${r.extrasSum.toLocaleString('he-IL')}</td></tr></tfoot></table>` : '';
+    const grand = secs.reduce((a,x)=> a + x.tot.sum, 0) + (withExtras ? r.extrasSum : 0);
     const html = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${fname}-${r.month}</title>
       <style>
         @page{size:A4;margin:14mm}
@@ -3007,7 +3047,8 @@ function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${
         <h1>דוח נסיעות — ${mm}/${yy}</h1>
         <div class="sub">דרך חתם סופר${user ? ' · ' + escapeHtml(user) : ''} · הופק ${new Date().toLocaleDateString('he-IL')}</div></div></div>
       ${body}
-      ${secs.length > 1 ? `<div class="grand">סה"כ לחודש: ₪${grand.toLocaleString('he-IL')}</div>` : ''}
+      ${exHtml}
+      ${secs.length > 1 || withExtras ? `<div class="grand">סה"כ לחודש: ₪${grand.toLocaleString('he-IL')}</div>` : ''}
       </body></html>`;
     const old = document.getElementById('pdfFrame'); if (old) old.remove();
     const f = document.createElement('iframe');
@@ -3022,7 +3063,7 @@ function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${
   };
   els('pdfRegularBtn').addEventListener('click', ()=> pdfSection([state.lastReport && state.lastReport.secR], 'דוח-משלוחים-רגילים'));
   els('pdfBooksBtn').addEventListener('click', ()=> pdfSection([state.lastReport && state.lastReport.secB], 'דוח-משלוחי-ספרים'));
-  els('pdfAllBtn').addEventListener('click', ()=> pdfSection([state.lastReport && state.lastReport.secR, state.lastReport && state.lastReport.secB, state.lastReport && state.lastReport.secK], 'דוח-נסיעות'));
+  els('pdfAllBtn').addEventListener('click', ()=> pdfSection([state.lastReport && state.lastReport.secR, state.lastReport && state.lastReport.secB, state.lastReport && state.lastReport.secK, state.lastReport && state.lastReport.secX], 'דוח-נסיעות'));
   if (els('pdfBookletsBtn')) els('pdfBookletsBtn').addEventListener('click', ()=> pdfSection([state.lastReport && state.lastReport.secK], 'דוח-משלוחי-חוברות'));
   if (els('exportBookletsBtn')) els('exportBookletsBtn').addEventListener('click', ()=> exportSection(state.lastReport.secK, 'דוח-משלוחי-חוברות'));
   els('exportReportBtn').addEventListener('click', ()=> exportSection(state.lastReport.secR, 'דוח-משלוחים-רגילים'));
@@ -5801,6 +5842,7 @@ const TOUR = {
     ['#weekFrom', 'שבוע מיוחד', 'מסמנים כאן את השבוע המיוחד של החודש — רק בו העלונים מחושבים במחיר של שבוע מיוחד.'],
     ['#priceRegular', 'מחירים', 'מחיר לכל סוג: עלונים בשבוע רגיל, שבוע מיוחד, ספרים, תהילים + מתנה, חוברות. לוחצים "שמור מחירים".'],
     ['#newCatLabel', 'קטגוריה חדשה', 'מוסיפים סוג משלוח משלך עם מחיר (למשל "לוחות שנה ₪20"). הוא מופיע בכל מקום שבוחרים סוג.'],
+    ['#extrasCard', 'תוספות והחזרים', 'הוצאות שמגיע עליהן החזר (למשל קניית שקיות) או תוספת תשלום. נכנס לסה"כ של החודש ול-PDF של הדוח המלא.'],
     ['#manualAddCard', 'הוספה ידנית לדוח', 'משלוח שלא סומן באפליקציה — מוסיפים כאן תאריך, כתובת, סוג ומחיר.'],
     ['.report-filters', 'סינון', 'מציג רק סוג / מסלול / יום מסוים, או חיפוש כתובת.'],
     ['#reportBulkBar', 'שינוי קבוצה', 'מסמנים כמה משלוחים (או "סמן את כל המוצגים") ומשנים לכולם סוג, סכום, מסלול או תאריך — או מוחקים.'],

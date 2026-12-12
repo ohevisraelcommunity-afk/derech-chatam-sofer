@@ -2526,7 +2526,8 @@ function reportSection(title, entries, kindCols){
   return { title, entries, byDay, tot, cols };
 }
 function sectionHtml(sec){
-  if (!sec.entries.length) return `<div class="card"><h2>${sec.title}</h2><div class="empty-state"><p>אין משלוחים בחודש הזה.</p></div></div>`;
+  const ex = sec.extras || [], exSum = ex.reduce((a,x)=> a + (+x.amount || 0), 0);
+  if (!sec.entries.length) return `<div class="card"><h2>${sec.title}</h2><div class="empty-state"><p>אין משלוחים בחודש הזה.</p></div>${extrasHtml(ex)}</div>`;
   return `<div class="card">
     <h2>${sec.title} — ${sec.tot.n} כתובות · ₪${sec.tot.sum.toLocaleString('he-IL')}</h2>
     <div class="stat-grid">${sec.cols.map(c=>`<div class="stat-box"><div class="num">${sec.tot.cols[c.key]}</div><div class="lbl">${c.label}</div></div>`).join('')}
@@ -2535,7 +2536,7 @@ function sectionHtml(sec){
       <thead><tr><th>תאריך</th><th>מסלול</th>${sec.cols.map(c=>`<th>${c.label}</th>`).join('')}<th>סכום</th></tr></thead>
       <tbody>${[...sec.byDay.entries()].map(([day,d])=>`<tr><td>${fmtDay(day)}</td><td>${escapeHtml([...d.routes].join(', '))}</td>${sec.cols.map(c=>`<td>${d.cols[c.key]||''}</td>`).join('')}<td><b>₪${d.sum}</b></td></tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="2">סה"כ</td>${sec.cols.map(c=>`<td>${sec.tot.cols[c.key]}</td>`).join('')}<td><b>₪${sec.tot.sum.toLocaleString('he-IL')}</b></td></tr></tfoot>
-    </table></div></div>`;
+    </table></div>${extrasHtml(ex)}${ex.length ? `<div style="margin-top:8px;font-weight:800">סה"כ כולל תוספות: ₪${(sec.tot.sum + exSum).toLocaleString('he-IL')}</div>` : ''}</div>`;
 }
 const REGULAR_COLS = { key: (e)=> entryKind(e),
   list: [ { key:'regular', label:'רגיל' }, { key:'special', label:'שבוע מיוחד' }, { key:'tehilim', label:'תהילים + מתנה' } ] };
@@ -2578,6 +2579,9 @@ function renderReport(){
   const extrasSum = extras.reduce((a,x)=> a + (+x.amount || 0), 0);
   const grand = secR.tot.sum + secB.tot.sum + secK.tot.sum + secX.tot.sum + extrasSum;
   renderExtras(extras, extrasSum);
+  const exFor = k=> extras.filter(x=> (x.report || 'general') === k);
+  secR.extras = exFor('regular'); secB.extras = exFor('books'); secK.extras = exFor('booklets'); secX.extras = exFor('custom');
+  const extrasGeneral = exFor('general');
 
   els('reportTotals').innerHTML = `
     <div class="stat-box"><div class="num">${all.length}</div><div class="lbl">כתובות שנמסרו</div></div>
@@ -2590,8 +2594,9 @@ function renderReport(){
     <div class="stat-box"><div class="num">₪${grand.toLocaleString('he-IL')}</div><div class="lbl">סה"כ לחודש</div></div>`;
   const show = els('reportShow') ? els('reportShow').value : 'all';
   els('reportTable').innerHTML = (show === 'all' || show === 'regular' ? sectionHtml(secR) : '') + (show === 'all' || show === 'books' ? sectionHtml(secB) : '')
-    + ((show === 'all' && secK.tot.n) || show === 'booklets' ? sectionHtml(secK) : '')
-    + ((show === 'all' && secX.tot.n) || show === 'custom' ? sectionHtml(secX) : '');
+    + ((show === 'all' && (secK.tot.n || secK.extras.length)) || show === 'booklets' ? sectionHtml(secK) : '')
+    + ((show === 'all' && (secX.tot.n || secX.extras.length)) || show === 'custom' ? sectionHtml(secX) : '')
+    + (show === 'all' && extrasGeneral.length ? `<div class="card">${extrasHtml(extrasGeneral, 'תוספות והחזרים כלליים')}</div>` : '');
 
   let detailEntries = show === 'books' ? books : show === 'regular' ? regular : show === 'booklets' ? booklets : show === 'custom' ? customs : all;
   // the type lists (filter, manual add, bulk change) include the extra categories
@@ -2661,7 +2666,7 @@ function renderReport(){
     renderReport(); toast('נוסף עוד משלוח לאותה כתובת ✓ — אפשר לערוך אותו ב-✏️');
   }));
   renderLogTrash();
-  state.lastReport = { month, secR, secB, secK, secX, grand, extras, extrasSum };
+  state.lastReport = { month, secR, secB, secK, secX, grand, extras, extrasSum, extrasGeneral };
 }
 
 /* ---------- recycle bins: nothing deleted is lost ---------- */
@@ -2917,15 +2922,31 @@ function openStopAction(idx){
 
 function fmtDay(d){ if (!d) return ''; const [y,m,dd] = d.split('-'); return `${dd}/${m}/${y}`; }
 
-/* ---------- 💰 extra payments & refunds (bags bought, parking…) ---------- */
+/* ---------- 💰 extra payments & refunds (bags bought, parking…) ----------
+   Each one can belong to one report (עלונים / חוברות / ספרים / קטגוריה) and
+   then shows in that report and its PDF; "כללי" shows in the full report. */
+const EXTRA_REPORTS = ()=> [ { k:'general', l:'כללי (כל הדוח)' }, { k:'regular', l:'📦 דוח עלונים' }, { k:'booklets', l:'📘 דוח חוברות' }, { k:'books', l:'📚 דוח ספרים' }, { k:'custom', l:'🏷 קטגוריות נוספות' } ];
+function extraReportLabel(k){ const r = EXTRA_REPORTS().find(x=> x.k === (k || 'general')); return r ? r.l : 'כללי'; }
+function extrasHtml(list, title){
+  if (!list || !list.length) return '';
+  const sum = list.reduce((a,x)=> a + (+x.amount || 0), 0);
+  return `<div style="overflow-x:auto;margin-top:10px"><div class="hint" style="margin:0 0 4px;font-weight:700">💰 ${title || 'תוספות והחזרים'}</div><table class="report-table">
+    <tbody>${list.map(x=> `<tr><td>${fmtDay(x.date)}</td><td>${escapeHtml(x.desc || '')}</td><td>${x.type === 'refund' ? '🧾 החזר הוצאה' : '➕ תוספת'}</td><td><b>₪${(+x.amount||0).toLocaleString('he-IL')}</b></td></tr>`).join('')}</tbody>
+    <tfoot><tr><td colspan="3">סה"כ תוספות</td><td><b>₪${sum.toLocaleString('he-IL')}</b></td></tr></tfoot></table></div>`;
+}
 function renderExtras(list, sum){
   const box = els('extrasList'); if (!box) return;
   if (els('extraDate') && !els('extraDate').value) els('extraDate').value = ymd();
-  box.innerHTML = list.length ? `<table class="report-table"><thead><tr><th>תאריך</th><th>תיאור</th><th>סוג</th><th>סכום</th><th></th></tr></thead><tbody>
-      ${list.map(x=> `<tr><td>${fmtDay(x.date)}</td><td>${escapeHtml(x.desc || '')}</td><td>${x.type === 'refund' ? '🧾 החזר הוצאה' : '➕ תוספת תשלום'}</td><td><b>₪${(+x.amount||0).toLocaleString('he-IL')}</b></td>
+  box.innerHTML = list.length ? `<table class="report-table"><thead><tr><th>תאריך</th><th>תיאור</th><th>סוג</th><th>שייך לדוח</th><th>סכום</th><th></th></tr></thead><tbody>
+      ${list.map(x=> `<tr><td>${fmtDay(x.date)}</td><td>${escapeHtml(x.desc || '')}</td><td>${x.type === 'refund' ? '🧾 החזר הוצאה' : '➕ תוספת תשלום'}</td>
+        <td><select data-extrarep="${x.id}" class="status-select">${EXTRA_REPORTS().map(r=> `<option value="${r.k}" ${(x.report || 'general') === r.k ? 'selected' : ''}>${r.l}</option>`).join('')}</select></td><td><b>₪${(+x.amount||0).toLocaleString('he-IL')}</b></td>
         <td><button class="icon-btn" data-delextra="${x.id}" title="מחק" type="button">✕</button></td></tr>`).join('')}</tbody>
-      <tfoot><tr><td colspan="3">סה"כ החודש</td><td><b>₪${sum.toLocaleString('he-IL')}</b></td><td></td></tr></tfoot></table>`
+      <tfoot><tr><td colspan="4">סה"כ החודש</td><td><b>₪${sum.toLocaleString('he-IL')}</b></td><td></td></tr></tfoot></table>`
     : '<p class="hint" style="margin:0">אין תוספות או החזרים בחודש הזה.</p>';
+  box.querySelectorAll('[data-extrarep]').forEach(sel=> sel.addEventListener('change', ()=>{
+    const x = (state.settings.extras || []).find(e=> e.id === sel.dataset.extrarep); if (!x) return;
+    x.report = sel.value; persistKey('settings', state.settings); renderReport(); toast(`שויך ל${extraReportLabel(x.report)} ✓`);
+  }));
   box.querySelectorAll('[data-delextra]').forEach(b=> b.addEventListener('click', ()=>{
     const x = (state.settings.extras || []).find(e=> e.id === b.dataset.delextra); if (!x) return;
     if (!confirm(`למחוק "${x.desc || 'תוספת'}" ₪${x.amount}?`)) return;
@@ -2939,7 +2960,7 @@ document.addEventListener('click', e=>{
   if (!desc){ toast('כתוב מה זה (למשל: קניית שקיות)'); return; }
   if (isNaN(amount) || amount <= 0){ toast('כתוב סכום'); return; }
   state.settings.extras = state.settings.extras || [];
-  state.settings.extras.push({ id: newId(), date, desc, amount: Math.round(amount * 100) / 100, type: els('extraType').value || 'refund' });
+  state.settings.extras.push({ id: newId(), date, desc, amount: Math.round(amount * 100) / 100, type: els('extraType').value || 'refund', report: (els('extraReport') && els('extraReport').value) || 'general' });
   persistKey('settings', state.settings);
   els('extraDesc').value = ''; els('extraAmount').value = '';
   if (els('reportMonth').value !== date.slice(0,7)) els('reportMonth').value = date.slice(0,7);
@@ -2985,7 +3006,7 @@ document.addEventListener('click', e=>{
   });
   const exportSection = (sec, fname)=>{
     const r = state.lastReport;
-    if (!r || !sec.entries.length){ toast('אין נתונים לייצוא'); return; }
+    if (!r || (!sec.entries.length && !(sec.extras && sec.extras.length))){ toast('אין נתונים לייצוא'); return; }
     const q = (v)=> '"' + String(v ?? '').replace(/"/g,'""') + '"';
     const L = [];
     L.push([sec.title.replace(/^[^\u0590-\u05FF]+/, ''), r.month].map(q).join(','));
@@ -2997,6 +3018,13 @@ document.addEventListener('click', e=>{
     L.push(['תאריך','שעה','כתובת','מסלול','סוג / אריזה','סכום ₪','הערת פעולה'].map(q).join(','));
     sec.entries.forEach(e=> L.push([fmtDay(e.date), e.time||'', e.address, e.route||'',
       kindText(e), entryPrice(e), e.note||''].map(q).join(',')));
+    if (sec.extras && sec.extras.length){
+      L.push(''); L.push(['תוספות והחזרים'].map(q).join(','));
+      L.push(['תאריך','תיאור','סוג','סכום ₪'].map(q).join(','));
+      sec.extras.forEach(x=> L.push([fmtDay(x.date), x.desc || '', x.type === 'refund' ? 'החזר הוצאה' : 'תוספת תשלום', x.amount].map(q).join(',')));
+      const es = sec.extras.reduce((a,x)=> a + (+x.amount || 0), 0);
+      L.push(['סה"כ כולל תוספות', '', '', sec.tot.sum + es].map(q).join(','));
+    }
     const blob = new Blob(['\uFEFF' + L.join('\r\n')], {type:'text/csv;charset=utf-8'});
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `${fname}-${r.month}.csv`;
@@ -3006,9 +3034,14 @@ document.addEventListener('click', e=>{
   // In the print window choose "Save as PDF" / "שמירה כ-PDF".
   const pdfSection = (secs, fname)=>{
     const r = state.lastReport;
-    secs = secs.filter(x=> x && x.entries.length);
-    const withExtras = fname === 'דוח-נסיעות' && r && r.extras && r.extras.length;
+    secs = secs.filter(x=> x && (x.entries.length || (x.extras && x.extras.length)));
+    const withExtras = fname === 'דוח-נסיעות' && r && r.extrasGeneral && r.extrasGeneral.length;
     if (!r || (!secs.length && !withExtras)){ toast('אין נתונים לדוח'); return; }
+    const exTable = (list, title)=>{ const sum = list.reduce((a,x)=> a + (+x.amount || 0), 0); return `<h3>${title}</h3>
+      <table class="det"><thead><tr><th>#</th><th>תאריך</th><th>תיאור</th><th>סוג</th><th>סכום</th></tr></thead>
+      <tbody>${list.map((x,i)=>`<tr><td>${i+1}</td><td>${fmtDay(x.date)}</td><td>${escapeHtml(x.desc||'')}</td><td>${x.type === 'refund' ? 'החזר הוצאה' : 'תוספת תשלום'}</td><td>₪${(+x.amount||0).toLocaleString('he-IL')}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="4">סה"כ תוספות והחזרים</td><td>₪${sum.toLocaleString('he-IL')}</td></tr></tfoot></table>`; };
+    const exSum = list=> (list || []).reduce((a,x)=> a + (+x.amount || 0), 0);
     const user = (state.currentUser && state.currentUser.name) || '';
     const [yy, mm] = r.month.split('-');
     const body = secs.map(sec=> `
@@ -3020,12 +3053,10 @@ document.addEventListener('click', e=>{
       <tfoot><tr><td colspan="2">סה"כ</td>${sec.cols.map(c=>`<td>${sec.tot.cols[c.key]}</td>`).join('')}<td>₪${sec.tot.sum.toLocaleString('he-IL')}</td></tr></tfoot></table>
       <h3>פירוט משלוחים</h3>
       <table class="det"><thead><tr><th>#</th><th>תאריך</th><th>כתובת</th><th>סוג / אריזה</th><th>סכום</th><th>הערת פעולה</th></tr></thead>
-      <tbody>${sec.entries.map((e,i)=>`<tr><td>${i+1}</td><td>${fmtDay(e.date)} ${e.time||''}</td><td>${escapeHtml(e.address)}</td><td>${kindText(e)}</td><td>₪${entryPrice(e)}</td><td>${escapeHtml(e.note||'')}</td></tr>`).join('')}</tbody></table>`).join('<div class="pb"></div>');
-    const exHtml = withExtras ? `<h2>תוספות והחזרים</h2>
-      <table class="det"><thead><tr><th>#</th><th>תאריך</th><th>תיאור</th><th>סוג</th><th>סכום</th></tr></thead>
-      <tbody>${r.extras.map((x,i)=>`<tr><td>${i+1}</td><td>${fmtDay(x.date)}</td><td>${escapeHtml(x.desc||'')}</td><td>${x.type === 'refund' ? 'החזר הוצאה' : 'תוספת תשלום'}</td><td>₪${(+x.amount||0).toLocaleString('he-IL')}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><td colspan="4">סה"כ תוספות והחזרים</td><td>₪${r.extrasSum.toLocaleString('he-IL')}</td></tr></tfoot></table>` : '';
-    const grand = secs.reduce((a,x)=> a + x.tot.sum, 0) + (withExtras ? r.extrasSum : 0);
+      <tbody>${sec.entries.map((e,i)=>`<tr><td>${i+1}</td><td>${fmtDay(e.date)} ${e.time||''}</td><td>${escapeHtml(e.address)}</td><td>${kindText(e)}</td><td>₪${entryPrice(e)}</td><td>${escapeHtml(e.note||'')}</td></tr>`).join('')}</tbody></table>
+      ${sec.extras && sec.extras.length ? exTable(sec.extras, 'תוספות והחזרים') + `<div class="grand">סה"כ ${escapeHtml(sec.title.replace(/^[^\u0590-\u05FF]+/, ''))} כולל תוספות: ₪${(sec.tot.sum + exSum(sec.extras)).toLocaleString('he-IL')}</div>` : ''}`).join('<div class="pb"></div>');
+    const exHtml = withExtras ? exTable(r.extrasGeneral, 'תוספות והחזרים כלליים') : '';
+    const grand = secs.reduce((a,x)=> a + x.tot.sum + exSum(x.extras), 0) + (withExtras ? exSum(r.extrasGeneral) : 0);
     const html = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${fname}-${r.month}</title>
       <style>
         @page{size:A4;margin:14mm}

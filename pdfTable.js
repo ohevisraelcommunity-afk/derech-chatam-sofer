@@ -26,7 +26,7 @@ const HEADER_RULES = [
   { field: 'qty',    re: /^(מספר\s+|מס['׳]?\s*)?(כמות|ספרים|חבילות|חוברות|גליונות|יח['׳]?|יחידות|עלונים)/ },
   { field: 'elevator', re: /מעלית/ },
   { field: 'area',   re: /^(שכונה|אזור|שכונה\/אזור)$/ },
-  { field: 'place',  re: /^(בית כנסת|בית הכנסת|ביהכ"נ|מוסד|מקום|שם המקום)$/ },
+  { field: 'place',  re: /^(בית כנסת|בית הכנסת|ביהכ"נ|מוסד|מקום|שם המקום)$|(^|\s)(שם\s+)?בית\s+ה?כנסת(\s|$)/ },
   { field: 'order',  re: /^(הזמנה|מס['׳]? הזמנה|מספר הזמנה)$/ },
   { field: 'ignore', re: /^[✓✔☐□]$/ },
   { field: 'first',  re: /^שם:?$/ },
@@ -72,6 +72,8 @@ function logicalWord(w) {
   return Array.from(w).reverse().join('')
     // brackets flip when reversed
     .replace(/[()]/g, (c) => (c === '(' ? ')' : '('))
+    // numbers inside a Hebrew word read left-to-right: "כ170", not "כ071"
+    .replace(/\d{2,}/g, (d) => Array.from(d).reverse().join(''))
     .replace(/\u200B+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
@@ -262,7 +264,11 @@ function parseDeliveryTable(tsv) {
 
   for (const p of pages) {
     const pw = words.filter((w) => w.page === p);
-    const h = findHeader(pw) || findHeaderLoose(pw);
+    // two ways to read the header; take the one that recognises more columns
+    // (in some files neighbouring labels run into each other: "שם פרטי ומשפחה טלפון נייד")
+    let h = findHeader(pw);
+    const hl = findHeaderLoose(pw);
+    if (!h || (hl && hl.known > h.known)) h = hl;
     let shift = 0;
     let data = pw;
     if (h) {
@@ -288,7 +294,10 @@ function parseDeliveryTable(tsv) {
       // text line — take the rows from the phone column (or the street).
       const edges0 = columnEdges(cols, data, 0);
       const anchorIdx = [cols.findIndex((c) => c.field === 'phone'), cols.findIndex((c) => c.field === 'street')].find((i) => i >= 0);
-      const isAnchor = (w) => colIndexForWord(w, edges0) === anchorIdx && (cols[anchorIdx].field !== 'phone' || /\d{6,}/.test(w.text));
+      const streetIdx = cols.findIndex((c) => c.field === 'street');
+      // a row = a line with a phone — or with a street (a row whose phone is missing)
+      const isAnchor = (w) => { const ci = colIndexForWord(w, edges0);
+        return (ci === anchorIdx && (cols[anchorIdx].field !== 'phone' || /\d{6,}/.test(w.text))) || (streetIdx >= 0 && ci === streetIdx && /[א-ת]{2,}/.test(w.text)); };
       const bandsY = [];
       data.filter(isAnchor).sort((a, b) => a.yc - b.yc).forEach((w) => {
         const b = bandsY.find((y) => Math.abs(y - w.yc) < Math.max(3, (w.y1 - w.y0) * 0.6));
@@ -484,6 +493,7 @@ function entriesFromRows(rows) {
     let street = str(r.get('street'));
     let house = str(r.get('house'));
     if (!street && !house) continue;
+    if (/^(רחוב|כתובת)$/.test(street) && !/\d/.test(house)) continue; // a second header row
     // "6 דירה 8" in the number column → number 6, and "דירה 8" goes to the notes
     let houseRest = '';
     { const hm = house.match(/^(\d{1,4}\s*[א-ת]?)\s+(\S.*)$/); if (hm && /[א-ת]{2,}/.test(hm[2])) { house = hm[1].trim(); houseRest = hm[2].trim(); } }

@@ -3844,21 +3844,64 @@ function splitPlan(list){
   });
   return { tue, thu, missing: list.filter(a=> !found.has(a)) };
 }
+/* Split by TYPE: every leaflets delivery goes to Tuesday — also the leaflets
+   of a building that has booklets too (that building is then in both days:
+   leaflets on Tuesday, booklets on Thursday). Thursday = the booklets (and
+   books / other types). */
+function isLeafPart(st, p){
+  const unit = p.qtyLabel ? qtyUnit({ qtyLabel: p.qtyLabel }) : '';
+  return kindGroup(partKind(st, p)) === 'leaflets' && !/🏛|חוברות/.test(p.notes || '') && !isBookletsUnit(unit) && !isBooksUnit(unit);
+}
+function isLeafStop(st){
+  const u = qtyUnit(st);
+  return kindGroup(stopKind(st)) === 'leaflets' && !/🏛|חוברות/.test(st.notes || '') && !isBookletsUnit(u) && !isBooksUnit(u);
+}
+// a copy of a stop holding only some of its deliveries
+function stopWithParts(st, ps, id){
+  const ns = JSON.parse(JSON.stringify(st)); ns.id = id || st.id;
+  if (ps.length === 1){ const p = ps[0];
+    ns.parts = null; ns.kind = p.kind === 'tehilim' ? 'regular' : (p.kind || ns.kind || null); ns.tehilim = p.kind === 'tehilim' || (!p.kind && !!st.tehilim);
+    ns.qty = p.qty ?? null; ns.qtyLabel = p.qtyLabel || (p.kind ? unitOfKind(p.kind === 'tehilim' ? 'regular' : p.kind) : st.qtyLabel) || null;
+    ns.notes = p.notes || null; if (p.price != null) ns.basePrice = p.price;
+  } else {
+    ns.parts = JSON.parse(JSON.stringify(ps));
+    const u = new Set(ps.map(p=> qtyUnit({ qtyLabel: p.qtyLabel })));
+    ns.qty = u.size === 1 && ps.every(p=> p.qty != null) ? ps.reduce((a,p)=> a + (+p.qty || 0), 0) : null;
+    ns.qtyLabel = u.size === 1 ? ps[0].qtyLabel || null : null; ns.kind = null;
+    ns.notes = ps.map(p=> p.notes).filter(Boolean).join(' | ') || null;
+  }
+  return ns;
+}
+function splitByType(){
+  const tue = [], thu = [];
+  let mixed = 0, unknown = 0;
+  state.stops.forEach(st=>{
+    const ps = st.parts && st.parts.length > 1 ? st.parts : null;
+    if (ps){
+      const lp = ps.filter(p=> isLeafPart(st, p)), bp = ps.filter(p=> !isLeafPart(st, p));
+      if (lp.length && bp.length){ mixed++; tue.push(stopWithParts(st, lp, newId())); thu.push(stopWithParts(st, bp)); }
+      else if (lp.length) tue.push(JSON.parse(JSON.stringify(st)));
+      else thu.push(JSON.parse(JSON.stringify(st)));
+    } else if (isLeafStop(st)){ if (!st.kind && st.qty == null) unknown++; tue.push(JSON.parse(JSON.stringify(st))); }
+    else thu.push(JSON.parse(JSON.stringify(st)));
+  });
+  return { tue, thu, mixed, unknown };
+}
 function openSplitWeekDialog(){
   if (!state.stops.length){ toast('פתח קודם את מסלול בית שמש'); return; }
-  const plans = { basic: splitPlan(SPLIT_BASIC), more: splitPlan(SPLIT_BASIC.concat(SPLIT_MORE)) };
+  const plans = { type: splitByType() };
   const cnt = sts=> sts.reduce((a,s)=> a + deliveryCount(s), 0);
   const old = document.getElementById('splitOverlay'); if (old) old.remove();
   const ov = document.createElement('div'); ov.id = 'splitOverlay';
   ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:330;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;';
-  const opt = (k, title, sub)=>{ const P = plans[k];
-    return `<label class="check-row join-row" style="align-items:flex-start"><input type="radio" name="splitPick" value="${k}" ${k==='basic'?'checked':''}>
-      <span><b>${title}</b> — שלישי: <b>${cnt(P.tue)}</b> משלוחים · חמישי: <b>${cnt(P.thu)}</b><br><small class="hint" style="margin:0">${sub}${P.missing.length ? ` · ⚠ לא נמצאו במסלול: ${P.missing.map(escapeHtml).join(', ')}` : ''}</small></span></label>`; };
+  const P0 = plans.type;
   ov.innerHTML = `<div class="card move-dialog" style="max-height:92vh;overflow:auto">
       <h2>✂ פיצול לשלישי ולחמישי</h2>
-      <p class="hint">ביום שלישי — רק עלונים, ברחובות שאין בהם חוברות. כל השאר (חוברות + עלונים בבנינים עם חוברות) — ביום חמישי. נוצרים <b>שני מסלולים שמורים חדשים</b>, באותו סדר כמו עכשיו. המסלול הנוכחי לא משתנה.</p>
-      ${opt('basic', 'בסיסי', 'הנביאים, רמה ד\' הקטנים, ריב"ל ובעלזא, הנחלים, פאבל פרנקל, הקריה')}
-      ${opt('more', 'מורחב — עם מה שעל הדרך', 'כולל גם: מרים/עובדיה/יוכבד, אביי/ריש לקיש/רב חנן/רבינא, הלל/רשב"ג/תכלת מרדכי/אלעזר/טרפון, חזון איש/שפת אמת/אור שמח, רועי קליין 7')}
+      <p class="hint"><b>כל העלונים</b> יוצאים ליום שלישי — גם מבנינים שיש בהם חוברות. <b>החוברות</b> נשארות ליום חמישי. נוצרים <b>שני מסלולים שמורים חדשים</b>, באותו סדר כמו עכשיו. המסלול הנוכחי לא משתנה.</p>
+      <div class="join-row" style="padding:10px">📦 שלישי — עלונים: <b>${cnt(P0.tue)}</b> משלוחים (${P0.tue.length} כתובות)<br>📘 חמישי — חוברות: <b>${cnt(P0.thu)}</b> משלוחים (${P0.thu.length} כתובות)
+        ${P0.mixed ? `<br><small class="hint" style="margin:0">🏢 ${P0.mixed} בנינים עם עלונים וגם חוברות — העלונים בשלישי, החוברות בחמישי</small>` : ''}
+        ${P0.unknown ? `<br><small class="hint" style="margin:0">⚠ ${P0.unknown} כתובות בלי סוג וכמות נחשבו עלונים — אם חלק מהן חוברות, הגדר אותן ב-🏷 לפני הפיצול</small>` : ''}</div>
+      <p class="hint" style="margin-top:8px">🏁 מה שלא תספיק ביום שלישי — "עד כאן הספקתי" מחזיר אותו לחמישי, וכל כתובת מתאחדת עם החוברות של אותו בנין.</p>
       <div class="row" style="gap:8px;margin-top:10px">
         <button class="btn btn-primary" id="splitDo" style="flex:2">✂ צור את שני המסלולים</button>
         <button class="btn btn-ghost" id="splitCancel" style="flex:1">ביטול</button>
@@ -3868,7 +3911,7 @@ function openSplitWeekDialog(){
   ov.addEventListener('click', e=>{ if (e.target === ov) close(); });
   ov.querySelector('#splitCancel').addEventListener('click', close);
   ov.querySelector('#splitDo').addEventListener('click', async ()=>{
-    const k = ov.querySelector('input[name="splitPick"]:checked').value, P = plans[k];
+    const P = plans.type;
     if (!P.tue.length){ toast('לא נמצאו כתובות של יום שלישי במסלול הזה'); return; }
     close();
     const base = currentRouteName().replace(/\s*—\s*(שלישי|חמישי).*$/, '');
@@ -5812,7 +5855,7 @@ const TOUR = {
     ['#fromHereGpsBtn', 'התחל מהכתובת הכי קרובה', 'לפי ה-GPS מוצא את הכתובת הכי קרובה אליך ומתחיל ממנה — <b>בלי לשנות את הסדר</b>, רק ממשיך ממנה.'],
     ['#reverseRangeBtn', 'הפוך סדר של קטע', 'בוחרים מעצירה עד עצירה והקטע מתהפך — למשל להתחיל מהקצה הרחוק של אזור ולסיים ליד היציאה.'],
     ['#finishHereBtn', 'עד כאן הספקתי', 'בסוף יום שלישי: כל מה שלא סימנת "נמסר" עובר למסלול של יום חמישי (כל כתובת למקום הכי נוח שם), ונמחק מהמסלול של היום.'],
-    ['#splitWeekBtn', 'פיצול שלישי / חמישי', 'יוצר משני המסלול שני מסלולים שמורים: <b>שלישי</b> — רק עלונים ברחובות בלי חוברות (37 או 63 משלוחים), ו<b>חמישי</b> — כל השאר. המסלול הנוכחי נשאר כמו שהוא.'],
+    ['#splitWeekBtn', 'פיצול שלישי / חמישי', 'יוצר מהמסלול שני מסלולים שמורים: <b>שלישי</b> — כל העלונים (גם מבנינים עם חוברות), ו<b>חמישי</b> — החוברות. המסלול הנוכחי נשאר כמו שהוא.'],
     ['#dayOrderBtn', 'סדר לפי יום שחילקתי', 'מסדר את המסלול באותו סדר שבו חילקת ביום מסוים (לפי השעות בדוח החודשי).'],
     ['#autoReorderBtn', 'בטל את הסדר שלי', 'מופיע כשסידרת בעצמך. מוחק את הסדר הידני ומסדר מחדש אוטומטית לפי הכי מהיר.'],
     ['#startDrivingBtn', 'התחל ניווט', 'פותח את מסך הנסיעה לרכב — כתובת אחר כתובת, עם נמסר / לא נמסר וניווט ב-Waze.'],

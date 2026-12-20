@@ -69,7 +69,17 @@ app.use((req, res, next) => {
   }
   sessionMiddleware(req, res, next);
 });
-app.use(express.static(path.join(__dirname, 'public')));
+// Less traffic (Render's free plan counts every MB sent):
+// 1) everything is sent compressed (about 4–5 times smaller)
+try { app.use(require('compression')()); } catch (e) { console.warn('compression not installed — sending uncompressed'); }
+// 2) files with a version (?v=53) are kept by the browser; the page itself is always checked
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders: (res, filePath) => {
+    if (/\.(html|webmanifest)$/.test(filePath) || /sw\.js$/.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+    else if (/\.(png|jpg|svg|ico)$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=2592000');
+    else res.setHeader('Cache-Control', 'public, max-age=604800');
+  },
+}));
 // Android app link verification (assetlinks.json from PWABuilder goes in
 // public/.well-known/). express.static skips dot-folders, so serve it explicitly.
 app.use('/.well-known', express.static(path.join(__dirname, 'public', '.well-known'), { dotfiles: 'allow' }));

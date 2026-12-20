@@ -246,7 +246,12 @@ async function persistKey(key, value, failMsg){
   }
 }
 async function persistCustomers(){ await persistKey('customers', state.customers, 'שמירת הלקוחות נכשלה'); }
-async function persistSavedRoutes(){ undoNote(); await persistKey('savedRoutes', state.savedRoutes, 'שמירת המסלול נכשלה'); }
+async function persistSavedRoutes(){
+  undoNote();
+  // the road line of a saved route is drawn again when it's opened — don't send it each time
+  (state.savedRoutes || []).forEach(r=>{ if (r && r.snapshot && r.snapshot.routeGeometry) r.snapshot.routeGeometry = null; });
+  await persistKey('savedRoutes', state.savedRoutes, 'שמירת המסלול נכשלה');
+}
 async function persistHistory(){ await persistKey('history', state.history); }
 async function persistTodayRoute(){ undoNote(); await persistKey('todayRoute', state.stops.length ? snapshotCurrent() : null); }
 

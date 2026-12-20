@@ -3,7 +3,7 @@
 // offline. Map tiles and libraries: cached as they're viewed, so maps of
 // areas you've already looked at still show offline. /api data is never
 // cached here — the app keeps its own copy of the user's data on the device.
-const CACHE = 'derech-v52';
+const CACHE = 'derech-v54';
 const STATIC = 'derech-static-v1';
 const TILES = 'derech-tiles-v1';
 const MAX_TILES = 3000;
@@ -67,6 +67,10 @@ self.addEventListener('fetch', (e) => {
     return; // everything else (Google Maps, navigation links…) goes straight to the network
   }
   if (url.pathname.startsWith('/api/')) return;
+
+  // Versioned files (app.js?v=53, styles.css?v=53) and images never change —
+  // take them from the phone's cache, so they are downloaded once per version.
+  if (/[?&]v=\d+/.test(url.search) || /\.(png|jpg|svg|ico)$/.test(url.pathname)) return e.respondWith(cacheFirst(req, CACHE));
 
   // Network first (always the newest version), cache as fallback when offline.
   e.respondWith(

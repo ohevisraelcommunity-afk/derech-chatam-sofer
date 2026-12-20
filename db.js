@@ -56,6 +56,17 @@ function loadFromFile() {
   }
 }
 
+// Postgres layout: one small row per piece of data ("meta" for accounts, and
+// "c:<collection>:<user>" for each user's routes / report / settings…), so a
+// change sends only that piece to the database — not the whole database.
+// (Older versions kept everything in ONE row in app_state and re-sent all of
+// it on every change; that row is read once, split up, and kept as a backup.)
+const META_KEYS = ['cookieSecret', 'users', 'usersByEmail', 'resetTokens'];
+const dirty = new Set();
+let flushTimer = null;
+
+function metaOf(db) { const m = {}; META_KEYS.forEach((k) => { m[k] = db[k]; }); return m; }
+
 // Must be awaited once before the server starts listening.
 async function init() {
   if (!USE_PG) {
@@ -71,15 +82,32 @@ async function init() {
     ssl: isLocal ? false : { rejectUnauthorized: false },
     max: 3,
   });
+  await pool.query('CREATE TABLE IF NOT EXISTS app_kv (k TEXT PRIMARY KEY, data JSONB, updated_at TIMESTAMPTZ DEFAULT now())');
+  const rows = (await pool.query('SELECT k, data FROM app_kv')).rows;
+  if (rows.length) {
+    cache = emptyDb();
+    rows.forEach(({ k, data }) => {
+      if (k === 'meta') { Object.assign(cache, data || {}); return; }
+      const m = k.match(/^c:([^:]+):(.*)$/);
+      if (m) { if (!cache[m[1]] || typeof cache[m[1]] !== 'object') cache[m[1]] = {}; cache[m[1]][m[2]] = data; }
+    });
+    console.log('מסד נתונים: Postgres (שורה לכל נתון)');
+    return;
+  }
+  // first start after the update: move the old single-row database over
   await pool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ DEFAULT now())');
   const r = await pool.query('SELECT data FROM app_state WHERE id = 1');
-  if (r.rows.length) {
-    cache = r.rows[0].data;
-  } else {
-    cache = emptyDb();
-    await pool.query('INSERT INTO app_state (id, data) VALUES (1, $1)', [JSON.stringify(cache)]);
+  cache = r.rows.length ? r.rows[0].data : emptyDb();
+  const all = [['meta', metaOf(cache)]];
+  Object.keys(cache).forEach((name) => {
+    if (META_KEYS.includes(name)) return;
+    const col = cache[name];
+    if (col && typeof col === 'object' && !Array.isArray(col)) Object.keys(col).forEach((uid) => all.push([`c:${name}:${uid}`, col[uid]]));
+  });
+  for (const [k, data] of all) {
+    await pool.query('INSERT INTO app_kv (k, data) VALUES ($1, $2) ON CONFLICT (k) DO UPDATE SET data = EXCLUDED.data, updated_at = now()', [k, JSON.stringify(data ?? null)]);
   }
-  console.log('מסד נתונים: Postgres (נשמר לצמיתות)');
+  console.log(`מסד נתונים: Postgres — הועבר לשורות נפרדות (${all.length})`);
 }
 
 function readDb() {
@@ -87,22 +115,45 @@ function readDb() {
   return cache;
 }
 
+// Save only what changed, a moment later (many quick changes → one save).
+function markDirty(key) {
+  dirty.add(key);
+  if (!flushTimer) flushTimer = setTimeout(runFlush, 1500);
+}
+function runFlush() {
+  flushTimer = null;
+  if (!dirty.size) return pgWriteChain;
+  const keys = [...dirty]; dirty.clear();
+  const items = keys.map((k) => {
+    if (k === 'meta') return [k, JSON.stringify(metaOf(cache))];
+    const m = k.match(/^c:([^:]+):(.*)$/);
+    const v = m && cache[m[1]] ? cache[m[1]][m[2]] : null;
+    return [k, JSON.stringify(v ?? null)];
+  });
+  pgWriteChain = pgWriteChain.then(async () => {
+    for (const [k, json] of items) {
+      try { await pool.query('INSERT INTO app_kv (k, data) VALUES ($1, $2) ON CONFLICT (k) DO UPDATE SET data = EXCLUDED.data, updated_at = now()', [k, json]); }
+      catch (e) { console.error('שגיאה בשמירה למסד הנתונים:', e.message); dirty.add(k); if (!flushTimer) flushTimer = setTimeout(runFlush, 5000); }
+    }
+  });
+  return pgWriteChain;
+}
+
+// accounts / passwords changed
 function writeDb(db) {
   cache = db;
   if (!USE_PG) {
     fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
     return;
   }
-  // Serialize writes so an older snapshot can never overwrite a newer one.
-  const snapshot = JSON.stringify(db);
-  pgWriteChain = pgWriteChain
-    .then(() => pool.query('UPDATE app_state SET data = $1, updated_at = now() WHERE id = 1', [snapshot]))
-    .catch((e) => console.error('שגיאה בשמירה למסד הנתונים:', e.message));
+  markDirty('meta');
 }
 
 // Lets the server wait for pending saves before shutting down.
 function flush() {
-  return pgWriteChain;
+  if (!USE_PG) return Promise.resolve();
+  if (flushTimer){ clearTimeout(flushTimer); flushTimer = null; }
+  return runFlush();
 }
 
 // ---------- cookie secret (persisted so sessions survive restarts) ----------
@@ -170,7 +221,8 @@ function setCollection(name, userId, value) {
   const db = readDb();
   if (!db[name]) db[name] = {};
   db[name][userId] = value;
-  writeDb(db);
+  if (!USE_PG) { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); return; }
+  markDirty(`c:${name}:${userId}`);
 }
 
 module.exports = {

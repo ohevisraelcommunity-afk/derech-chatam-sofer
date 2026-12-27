@@ -3188,15 +3188,18 @@ document.addEventListener('click', e=>{
     const [yy, mm] = r.month.split('-');
     const body = secs.map(sec=> `
       <h2>${escapeHtml(sec.title.replace(/^[^\u0590-\u05FF]+/, ''))}</h2>
-      <div class="sum">${sec.tot.n} כתובות · סה"כ <b>₪${sec.tot.sum.toLocaleString('he-IL')}</b>
+      <div class="sum">${sec.tot.n} כתובות · משלוחים <b>₪${sec.tot.sum.toLocaleString('he-IL')}</b>
         ${sec.cols.map(c=>` · ${escapeHtml(c.label)}: ${sec.tot.cols[c.key]}`).join('')}</div>
+      ${sec.extras && sec.extras.length ? `<div class="topgrand">סה"כ לתשלום: ₪${(sec.tot.sum + exSum(sec.extras)).toLocaleString('he-IL')}
+        <span>(משלוחים ₪${sec.tot.sum.toLocaleString('he-IL')} + תוספות והחזרים ₪${exSum(sec.extras).toLocaleString('he-IL')})</span></div>
+        ${exTable(sec.extras, 'תוספות והחזרים')}` : ''}
       <table><thead><tr><th>תאריך</th><th>מסלול</th>${sec.cols.map(c=>`<th>${escapeHtml(c.label)}</th>`).join('')}<th>סכום</th></tr></thead>
       <tbody>${[...sec.byDay.entries()].map(([day,d])=>`<tr><td>${fmtDay(day)}</td><td>${escapeHtml([...d.routes].join(', '))}</td>${sec.cols.map(c=>`<td>${d.cols[c.key]||''}</td>`).join('')}<td>₪${d.sum}</td></tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="2">סה"כ</td>${sec.cols.map(c=>`<td>${sec.tot.cols[c.key]}</td>`).join('')}<td>₪${sec.tot.sum.toLocaleString('he-IL')}</td></tr></tfoot></table>
       <h3>פירוט משלוחים</h3>
       <table class="det"><thead><tr><th>#</th><th>תאריך</th><th>כתובת</th><th>סוג / אריזה</th><th>סכום</th><th>הערת פעולה</th></tr></thead>
       <tbody>${sec.entries.map((e,i)=>`<tr><td>${i+1}</td><td>${fmtDay(e.date)} ${e.time||''}</td><td>${escapeHtml(e.address)}</td><td>${kindText(e)}</td><td>₪${entryPrice(e)}</td><td>${escapeHtml(e.note||'')}</td></tr>`).join('')}</tbody></table>
-      ${sec.extras && sec.extras.length ? exTable(sec.extras, 'תוספות והחזרים') + `<div class="grand">סה"כ ${escapeHtml(sec.title.replace(/^[^\u0590-\u05FF]+/, ''))} כולל תוספות: ₪${(sec.tot.sum + exSum(sec.extras)).toLocaleString('he-IL')}</div>` : ''}`).join('<div class="pb"></div>');
+      `).join('<div class="pb"></div>');
     const exHtml = withExtras ? exTable(r.extrasGeneral, 'תוספות והחזרים כלליים') : '';
     const grand = secs.reduce((a,x)=> a + x.tot.sum + exSum(x.extras), 0) + (withExtras ? exSum(r.extrasGeneral) : 0);
     const html = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${fname}-${r.month}</title>
@@ -3213,15 +3216,17 @@ document.addEventListener('click', e=>{
         th{background:#eef6f5} tfoot td{font-weight:bold;background:#f6f6f6}
         table.det td:nth-child(6){max-width:180px}
         .grand{margin-top:16px;font-size:15px;font-weight:bold;border-top:2px solid #111;padding-top:8px}
+        .topgrand{margin:8px 0 10px;padding:8px 10px;border:2px solid #3fa89f;border-radius:6px;font-size:16px;font-weight:bold;background:#eef6f5}
+        .topgrand span{font-size:12px;font-weight:normal;color:#444}
         .pb{page-break-after:always}
         .foot{margin-top:18px;color:#777;font-size:10.5px}
       </style></head><body>
       <div class="head"><img src="${location.origin}/icons/logo.png"><div>
         <h1>דוח נסיעות — ${mm}/${yy}</h1>
         <div class="sub">דרך חתם סופר${user ? ' · ' + escapeHtml(user) : ''} · הופק ${new Date().toLocaleDateString('he-IL')}</div></div></div>
-      ${body}
+      ${secs.length > 1 || withExtras ? `<div class="topgrand">סה"כ לחודש: ₪${grand.toLocaleString('he-IL')}</div>` : ''}
       ${exHtml}
-      ${secs.length > 1 || withExtras ? `<div class="grand">סה"כ לחודש: ₪${grand.toLocaleString('he-IL')}</div>` : ''}
+      ${body}
       </body></html>`;
     const old = document.getElementById('pdfFrame'); if (old) old.remove();
     const f = document.createElement('iframe');

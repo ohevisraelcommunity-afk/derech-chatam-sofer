@@ -2964,75 +2964,104 @@ function runReportCheck(from, to, routeIds){
   });
   return { res, logCount: log.length, extra: log.filter(e=> !used.has(e)) };
 }
+// the same route name without the changing count: "… — חמישי (127)" = "… — חמישי (82)"
+function routeBase(n){ return String(n || '').replace(/\s*\(\d+\)\s*$/, '').trim(); }
+// which saved route a name in the report belongs to
+function savedRouteForName(name){
+  const b = routeBase(name); if (!b || b === 'הוספה ידנית') return null;
+  const rs = state.savedRoutes || [];
+  return rs.find(r=> r.name === name) || rs.find(r=> routeBase(r.name) === b) || null;
+}
+// compare one run (a route on its days in one week) with everything recorded that week
+function checkRun(stops, weekLog){
+  const used = new Set(), missing = []; let expected = 0;
+  stops.forEach(st=>{
+    const ps = partsOf(st), n = Math.max(1, ps.length);
+    for (let k = 0; k < n; k++){
+      expected++;
+      let hit = weekLog.find(e=> !used.has(e) && String(e.key || '').split('|')[0] === st.id && (k === 0 ? !/\|p\d+$/.test(e.key) : String(e.key).endsWith('|p' + k)));
+      if (!hit) hit = weekLog.find(e=> !used.has(e) && refSame(logAddrBase(e.address), st.raw || ''));
+      if (hit) used.add(hit);
+      else missing.push({ st, k, n, who: n > 1 ? partLabel(ps[k]) : '', kind: n > 1 ? partKind(st, ps[k] || {}) : stopKind(st) });
+    }
+  });
+  return { expected, missing };
+}
+// all the runs of the month: route × week, with its dates
+function monthRuns(month){
+  const log = (state.deliveryLog || []).filter(e=> (e.date || '').slice(0,7) === month);
+  const runs = new Map();
+  log.forEach(e=>{
+    const b = routeBase(e.route); if (!b || b === 'הוספה ידנית') return;
+    const [w0, w1] = weekRange(e.date), key = b + '|' + w0;
+    if (!runs.has(key)) runs.set(key, { name: e.route, base: b, w0, w1, dates: new Set(), n: 0 });
+    const r = runs.get(key); r.dates.add(e.date); r.n++; if (String(e.route).length > String(r.name).length) r.name = e.route;
+  });
+  return [...runs.values()].sort((a,b)=> ([...a.dates].sort()[0]).localeCompare([...b.dates].sort()[0]));
+}
 function openReportCheck(){
   const month = els('reportMonth').value || ymd().slice(0,7);
-  // the weeks of the month
-  const weeks = []; const [y,m] = month.split('-').map(Number);
-  for (let d = new Date(y, m-1, 1); d.getMonth() === m-1; d.setDate(d.getDate() + 7)){ const w = weekRange(ymd(d)); if (!weeks.some(x=> x[0] === w[0])) weeks.push(w); }
-  { const last = weekRange(ymd(new Date(y, m, 0))); if (!weeks.some(x=> x[0] === last[0])) weeks.push(last); }
-  const srcs = routeSourcesForCheck();
   const old = document.getElementById('rcOverlay'); if (old) old.remove();
   const ov = document.createElement('div'); ov.id = 'rcOverlay';
   ov.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:330;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;';
-  ov.innerHTML = `<div class="card move-dialog" style="max-height:92vh;overflow:auto;max-width:640px">
-      <h2>🔍 בדיקת הדוח — מה חסר?</h2>
-      <p class="hint">בוחרים שבוע. האפליקציה בודקת את המסלולים שחילקת באותו שבוע, ומראה כל משלוח מהם שלא רשום בדוח.</p>
-      <label class="move-label">שבוע:<select id="rcWeek">${weeks.map(w=> `<option value="${w[0]}|${w[1]}">${fmtDay(w[0])} – ${fmtDay(w[1])}</option>`).join('')}</select></label>
-      <div class="hint" style="margin:8px 0 4px">מסלולים לבדיקה (מסומנים אוטומטית לפי הדוח — אפשר לשנות):</div>
-      <div id="rcRoutes" class="join-list" style="max-height:28vh"></div>
-      <button class="btn btn-primary btn-block" id="rcRun" type="button" style="margin-top:8px">🔍 בדוק</button>
-      <div id="rcResult" style="margin-top:10px"></div>
-      <button class="btn btn-ghost btn-block" id="rcClose" type="button" style="margin-top:8px">סגור</button></div>`;
   document.body.appendChild(ov);
-  const close = ()=> ov.remove();
-  ov.addEventListener('click', e=>{ if (e.target === ov) close(); });
-  ov.querySelector('#rcClose').addEventListener('click', close);
-  const fillRoutes = ()=>{
-    const [from, to] = ov.querySelector('#rcWeek').value.split('|');
-    const names = new Set((state.deliveryLog || []).filter(e=> e.date >= from && e.date <= to).map(e=> e.route || ''));
-    const nameHit = r=> [...names].some(n=> n && (n === r.name || n.split(/,\s*|\s\+\s/).includes(r.name) || r.name.startsWith(n) || n.startsWith(r.name)));
-    ov.querySelector('#rcRoutes').innerHTML = srcs.length ? srcs.map(r=> `<label class="check-row join-row"><input type="checkbox" value="${r.id}" ${r.id !== '__open__' && nameHit(r) ? 'checked' : ''}> ${escapeHtml(r.name)} <small class="hint" style="margin:0">(${r.stops.reduce((a,s)=> a + deliveryCount(s), 0)} משלוחים)</small></label>`).join('')
-      : '<p class="hint">אין מסלולים שמורים.</p>';
-    ov.querySelector('#rcResult').innerHTML = '';
-  };
-  ov.querySelector('#rcWeek').addEventListener('change', fillRoutes);
-  // start on the latest week that has deliveries
-  { const withData = weeks.filter(w=> (state.deliveryLog || []).some(e=> e.date >= w[0] && e.date <= w[1])); if (withData.length){ const w = withData[withData.length - 1]; ov.querySelector('#rcWeek').value = w[0] + '|' + w[1]; } }
-  fillRoutes();
-  ov.querySelector('#rcRun').addEventListener('click', ()=>{
-    const [from, to] = ov.querySelector('#rcWeek').value.split('|');
-    const ids = [...ov.querySelectorAll('#rcRoutes input:checked')].map(x=> x.value);
-    if (!ids.length){ toast('סמן לפחות מסלול אחד לבדיקה'); return; }
-    const R = runReportCheck(from, to, ids);
-    const box = ov.querySelector('#rcResult');
-    const totalMissing = R.res.reduce((a,x)=> a + x.missing.length, 0);
-    const lastDate = (state.deliveryLog || []).filter(e=> e.date >= from && e.date <= to).map(e=> e.date).sort().pop() || from;
-    box.innerHTML = `<div class="join-row" style="padding:10px;font-weight:700">${totalMissing ? `⚠ חסרים בדוח ${totalMissing} משלוחים` : '✓ הדוח מלא — כל המשלוחים של המסלולים האלה רשומים'} <small class="hint" style="margin:0;font-weight:400">· ${R.logCount} משלוחים רשומים בשבוע הזה</small></div>`
-      + R.res.map((x, ri)=> `<div style="margin-top:10px"><b>${escapeHtml(x.r.name)}</b> — ${x.expected - x.missing.length} מתוך ${x.expected} רשומים${x.missing.length ? '' : ' ✓'}
-        ${x.missing.length ? `<div class="join-list" style="max-height:none;margin-top:4px">${x.missing.map((mm, mi)=> `<div class="join-row" style="display:flex;align-items:center;gap:8px;justify-content:space-between">
-          <span>${escapeHtml(displayAddr(mm.st.raw))}${mm.n > 1 ? ` <small>(${mm.k + 1}/${mm.n}${mm.who ? ' · ' + escapeHtml(mm.who) : ''})</small>` : ''} <small class="hint" style="margin:0">· ${escapeHtml(kindLabel(mm.kind))}</small></span>
-          <button class="btn btn-secondary" type="button" data-rcadd="${ri}|${mi}" style="flex:none;min-width:auto;padding:5px 10px;font-size:13px">➕ הוסף לדוח</button></div>`).join('')}</div>
-          <button class="btn btn-ghost" type="button" data-rcaddall="${ri}" style="margin-top:4px">➕ הוסף את כל ${x.missing.length} החסרים (${fmtDay(lastDate)})</button>` : ''}</div>`).join('')
-      + (R.extra.length ? `<details style="margin-top:10px"><summary class="hint" style="cursor:pointer">${R.extra.length} משלוחים בדוח שלא נמצאו במסלולים שסימנת</summary><div class="hint" style="margin:4px 0 0">${R.extra.map(e=> escapeHtml(e.address)).join(' · ')}</div></details>` : '');
-    const addOne = (mm, route)=>{
-      const price = state.routePrice != null && state.routePrice !== '' && route.id === '__open__' ? +state.routePrice : null;
-      state.deliveryLog.push({ id: newId(), key: 'manual|' + newId(), date: lastDate, time: '', manual: true,
-        address: mm.st.raw + (mm.n > 1 ? ` (${mm.k + 1}/${mm.n}${mm.who ? ' · ' + mm.who : ''})` : ''), route: route.name.replace(/^🗺 המסלול הפתוח עכשיו \((.*)\)$/, '$1'),
-        kind: mm.kind, qty: mm.n > 1 ? ((partsOf(mm.st)[mm.k] || {}).qty ?? null) : (mm.st.qty ?? null), price });
+  const draw = ()=>{
+    const runs = monthRuns(month);
+    const results = runs.map(r=>{
+      const pk = monthRunsPick(r);
+      const sr = pk ? (state.savedRoutes || []).find(x=> x.id === pk) : savedRouteForName(r.name);
+      const weekLog = (state.deliveryLog || []).filter(e=> e.date >= r.w0 && e.date <= r.w1);
+      const lastDate = [...r.dates].sort().pop();
+      return { r, sr, lastDate, res: sr ? checkRun((sr.snapshot && sr.snapshot.stops) || [], weekLog) : null };
+    });
+    // the same delivery missing in two routes of one week (e.g. שלישי + חמישי) counts once
+    const uniq = new Set(); results.forEach(x=> x.res && x.res.missing.forEach(m=> uniq.add(x.r.w0 + '|' + fixKey(m.st.raw || '') + '|' + m.k)));
+    const total = uniq.size;
+    const [yy, mm] = month.split('-');
+    ov.innerHTML = `<div class="card move-dialog" style="max-height:92vh;overflow:auto;max-width:880px;width:100%">
+      <h2>🔍 בדיקת הדוח — ${mm}/${yy}</h2>
+      <p class="hint">לכל מסלול שמופיע בדוח (לפי תאריכים, כמו בטבלה) — כמה משלוחים היו במסלול השמור, כמה רשומים בדוח באותו שבוע, ומה חסר.</p>
+      <div class="join-row" style="padding:10px;font-weight:700;margin-bottom:8px">${total ? `⚠ חסרים בדוח ${total} משלוחים בסה"כ` : '✓ לא נמצאו משלוחים חסרים'}</div>
+      <div style="overflow-x:auto"><table class="report-table"><thead><tr><th>תאריך</th><th>מסלול</th><th>במסלול</th><th>רשומים</th><th>חסרים</th><th></th></tr></thead><tbody>
+      ${results.map((x, i)=> `<tr>
+        <td>${[...x.r.dates].sort().map(fmtDay).join('<br>')}</td>
+        <td>${escapeHtml(x.r.name)}${x.sr ? '' : `<br><select data-rcpick="${i}" class="status-select"><option value="">— לא נמצא מסלול שמור בשם הזה, בחר להשוואה —</option>${(state.savedRoutes || []).map(s=> `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select>`}</td>
+        <td>${x.res ? x.res.expected : '—'}</td>
+        <td>${x.res ? x.res.expected - x.res.missing.length : x.r.n}</td>
+        <td>${x.res ? (x.res.missing.length ? `<b style="color:var(--danger)">${x.res.missing.length}</b>` : '<span style="color:var(--success)">✓</span>') : '—'}</td>
+        <td>${x.res && x.res.missing.length ? `<button class="btn btn-ghost" type="button" data-rcshow="${i}" style="padding:4px 8px;min-width:auto">הצג</button>` : ''}</td></tr>
+        ${x.res && x.res.missing.length ? `<tr data-rcrow="${i}" style="display:none"><td colspan="6"><div class="join-list" style="max-height:none">${x.res.missing.map((m, mi)=> `<div class="join-row" style="display:flex;align-items:center;gap:8px;justify-content:space-between">
+            <span>${escapeHtml(displayAddr(m.st.raw))}${m.n > 1 ? ` <small>(${m.k + 1}/${m.n}${m.who ? ' · ' + escapeHtml(m.who) : ''})</small>` : ''} <small class="hint" style="margin:0">· ${escapeHtml(kindLabel(m.kind))}</small></span>
+            <button class="btn btn-secondary" type="button" data-rcadd="${i}|${mi}" style="flex:none;min-width:auto;padding:5px 10px;font-size:13px">➕ הוסף לדוח (${fmtDay(x.lastDate)})</button></div>`).join('')}</div>
+          <button class="btn btn-ghost" type="button" data-rcaddall="${i}" style="margin-top:4px">➕ הוסף את כל ${x.res.missing.length} החסרים</button></td></tr>` : ''}`).join('')}
+      </tbody></table></div>
+      <p class="hint" style="margin-top:8px">💡 משלוח שנרשם תחת מסלול אחר באותו שבוע (למשל שלישי/חמישי או הוספה ידנית) נחשב כרשום. ההשוואה היא מול המסלול השמור כמו שהוא היום.</p>
+      <button class="btn btn-ghost btn-block" id="rcClose" type="button" style="margin-top:8px">סגור</button></div>`;
+    ov.querySelector('#rcClose').addEventListener('click', ()=> ov.remove());
+    ov.querySelectorAll('[data-rcshow]').forEach(b=> b.addEventListener('click', ()=>{ const row = ov.querySelector(`[data-rcrow="${b.dataset.rcshow}"]`); const on = row.style.display === 'none'; row.style.display = on ? '' : 'none'; b.textContent = on ? 'הסתר' : 'הצג'; }));
+    ov.querySelectorAll('[data-rcpick]').forEach(sel=> sel.addEventListener('change', ()=>{ picks[results[+sel.dataset.rcpick].r.base + '|' + results[+sel.dataset.rcpick].r.w0] = sel.value; draw(); }));
+    const addOne = (m, x)=>{
+      state.deliveryLog.push({ id: newId(), key: 'manual|' + newId(), date: x.lastDate, time: '', manual: true,
+        address: m.st.raw + (m.n > 1 ? ` (${m.k + 1}/${m.n}${m.who ? ' · ' + m.who : ''})` : ''), route: x.r.name,
+        kind: m.kind, qty: m.n > 1 ? ((partsOf(m.st)[m.k] || {}).qty ?? null) : (m.st.qty ?? null), price: null });
     };
-    box.querySelectorAll('[data-rcadd]').forEach(b=> b.addEventListener('click', ()=>{
-      const [ri, mi] = b.dataset.rcadd.split('|').map(Number); const x = R.res[ri];
-      addOne(x.missing[mi], x.r); persistKey('deliveryLog', state.deliveryLog); renderReport();
-      b.disabled = true; b.textContent = '✓ נוסף'; toast('נוסף לדוח ✓');
+    ov.querySelectorAll('[data-rcadd]').forEach(b=> b.addEventListener('click', ()=>{
+      const [i, mi] = b.dataset.rcadd.split('|').map(Number);
+      addOne(results[i].res.missing[mi], results[i]); persistKey('deliveryLog', state.deliveryLog); renderReport(); draw(); toast('נוסף לדוח ✓');
     }));
-    box.querySelectorAll('[data-rcaddall]').forEach(b=> b.addEventListener('click', ()=>{
-      const x = R.res[+b.dataset.rcaddall];
-      if (!confirm(`להוסיף לדוח ${x.missing.length} משלוחים בתאריך ${fmtDay(lastDate)}?`)) return;
-      x.missing.forEach(mm=> addOne(mm, x.r)); persistKey('deliveryLog', state.deliveryLog); renderReport();
-      ov.querySelector('#rcRun').click(); toast(`נוספו ${x.missing.length} משלוחים לדוח ✓`);
+    ov.querySelectorAll('[data-rcaddall]').forEach(b=> b.addEventListener('click', ()=>{
+      const x = results[+b.dataset.rcaddall];
+      if (!confirm(`להוסיף לדוח ${x.res.missing.length} משלוחים בתאריך ${fmtDay(x.lastDate)} (מסלול "${x.r.name}")?`)) return;
+      x.res.missing.forEach(m=> addOne(m, x)); persistKey('deliveryLog', state.deliveryLog); renderReport(); draw(); toast(`נוספו ${x.res.missing.length} משלוחים לדוח ✓`);
     }));
-  });
+  };
+  const picks = {};
+  // apply the driver's own choice of saved route for a name that wasn't found
+  monthRunsPick = (r)=> picks[r.base + '|' + r.w0];
+  draw();
+  ov.addEventListener('click', e=>{ if (e.target === ov) ov.remove(); });
 }
+let monthRunsPick = ()=> null;
 document.addEventListener('click', e=>{ const b = e.target && e.target.closest && e.target.closest('#reportCheckBtn'); if (b) openReportCheck(); });
 
 /* ---------- 💰 extra payments & refunds (bags bought, parking…) ----------
@@ -6024,7 +6053,7 @@ const TOUR = {
   report: { name:'📊 דוח חודשי', view:'report', steps:[
     ['#reportMonth', 'בחירת חודש', 'בוחרים איזה חודש להציג.'],
     ['#exportReportBtn', 'ייצוא', 'הורדת הדוח לאקסל או PDF — עלונים, ספרים וחוברות בנפרד.'],
-    ['#reportCheckBtn', 'בדיקת הדוח', 'בוחרים שבוע, והאפליקציה משווה את הדוח למסלולים שחילקת באותו שבוע — ומראה כל משלוח שחסר בדוח, עם כפתור להוסיף אותו.'],
+    ['#reportCheckBtn', 'בדיקת הדוח', 'טבלה של כל המסלולים בחודש לפי תאריכים: כמה משלוחים היו במסלול, כמה רשומים בדוח, ומה חסר — עם כפתור להוסיף את החסרים.'],
     ['#reportTotals', 'סיכום החודש', 'כמה כתובות נמסרו וכמה כסף מגיע — לכל סוג ובסה"כ.'],
     ['#reportShow', 'מה להציג', 'הכל, או רק סוג אחד (עלונים / ספרים / חוברות / קטגוריות נוספות).'],
     ['#weekFrom', 'שבוע מיוחד', 'מסמנים כאן את השבוע המיוחד של החודש — רק בו העלונים מחושבים במחיר של שבוע מיוחד.'],
